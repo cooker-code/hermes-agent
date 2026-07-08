@@ -1,4 +1,4 @@
-"""Tests for the profile.yaml metadata layer (description + description_auto)
+"""Tests for the profile.yaml metadata layer (description + worker policy)
 and the profile_describer LLM module.
 """
 
@@ -26,7 +26,16 @@ def profile_env(tmp_path, monkeypatch):
 
 def test_read_profile_meta_empty_when_missing(profile_env):
     meta = profiles_mod.read_profile_meta(profile_env)
-    assert meta == {"description": "", "description_auto": False}
+    assert meta == {
+        "description": "",
+        "description_auto": False,
+        "role_type": "business-profile",
+        "worker_policy": {
+            "primary_worker": "hermes",
+            "preferred_external_workers": [],
+            "external_worker_usage": "",
+        },
+    }
 
 
 def test_write_and_read_profile_meta(profile_env):
@@ -54,6 +63,63 @@ def test_write_profile_meta_preserves_other_fields(profile_env):
     assert meta["description_auto"] is True
 
 
+def test_write_and_read_profile_worker_policy(profile_env):
+    profiles_mod.write_profile_meta(
+        profile_env,
+        description="routes backend work",
+        role_type="legacy-tool-lane",
+        worker_policy={
+            "primary_worker": "codex",
+            "preferred_external_workers": ["codex", "claude-code"],
+            "external_worker_usage": "use when a visible Codex thread is needed",
+        },
+    )
+    meta = profiles_mod.read_profile_meta(profile_env)
+    assert meta["description"] == "routes backend work"
+    assert meta["role_type"] == "legacy-tool-lane"
+    assert meta["worker_policy"] == {
+        "primary_worker": "codex",
+        "preferred_external_workers": ["codex", "claude-code"],
+        "external_worker_usage": "use when a visible Codex thread is needed",
+    }
+
+
+def test_write_profile_meta_description_preserves_worker_policy(profile_env):
+    profiles_mod.write_profile_meta(
+        profile_env,
+        role_type="legacy-tool-lane",
+        worker_policy={
+            "primary_worker": "codex",
+            "preferred_external_workers": ["codex"],
+            "external_worker_usage": "visible thread work",
+        },
+    )
+    profiles_mod.write_profile_meta(profile_env, description="edited")
+    meta = profiles_mod.read_profile_meta(profile_env)
+    assert meta["description"] == "edited"
+    assert meta["role_type"] == "legacy-tool-lane"
+    assert meta["worker_policy"]["primary_worker"] == "codex"
+    assert meta["worker_policy"]["preferred_external_workers"] == ["codex"]
+    assert meta["worker_policy"]["external_worker_usage"] == "visible thread work"
+
+
+def test_write_profile_meta_worker_policy_preserves_description(profile_env):
+    profiles_mod.write_profile_meta(
+        profile_env,
+        description="curated description",
+        description_auto=False,
+    )
+    profiles_mod.write_profile_meta(
+        profile_env,
+        worker_policy={"primary_worker": "claude-code"},
+    )
+    meta = profiles_mod.read_profile_meta(profile_env)
+    assert meta["description"] == "curated description"
+    assert meta["description_auto"] is False
+    assert meta["worker_policy"]["primary_worker"] == "claude-code"
+    assert meta["worker_policy"]["preferred_external_workers"] == []
+
+
 def test_write_profile_meta_rejects_missing_dir(tmp_path):
     bogus = tmp_path / "does_not_exist"
     with pytest.raises(FileNotFoundError):
@@ -63,7 +129,10 @@ def test_write_profile_meta_rejects_missing_dir(tmp_path):
 def test_read_profile_meta_tolerates_corrupt_yaml(profile_env):
     (profile_env / "profile.yaml").write_text("not: valid: yaml: [unclosed")
     meta = profiles_mod.read_profile_meta(profile_env)
-    assert meta == {"description": "", "description_auto": False}
+    assert meta["description"] == ""
+    assert meta["description_auto"] is False
+    assert meta["role_type"] == "business-profile"
+    assert meta["worker_policy"]["primary_worker"] == "hermes"
 
 
 # ---------------------------------------------------------------------------

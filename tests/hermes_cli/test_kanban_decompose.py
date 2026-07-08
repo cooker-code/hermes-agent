@@ -64,6 +64,12 @@ def _patch_list_profiles(names: list[str]):
         SimpleNamespace(
             name=n, is_default=(i == 0), description=f"desc for {n}",
             description_auto=False, model="m", provider="p", skill_count=1,
+            role_type="business-profile",
+            worker_policy={
+                "primary_worker": "hermes" if n == "orchestrator" else "codex",
+                "preferred_external_workers": [] if n == "orchestrator" else ["codex"],
+                "external_worker_usage": "" if n == "orchestrator" else "visible thread tasks",
+            },
         )
         for i, n in enumerate(names)
     ]
@@ -110,6 +116,38 @@ def test_decompose_with_fanout_creates_children(kanban_home):
     assert c1.status == "todo"
     assert c0.assignee == "researcher"
     assert c1.assignee == "engineer"
+
+
+def test_decompose_prompt_includes_profile_worker_policy(kanban_home):
+    with kb.connect() as conn:
+        tid = kb.create_task(conn, title="ship a feature", triage=True)
+
+    client = _mock_client_returning(jsonlib.dumps({
+        "fanout": False,
+        "rationale": "no split",
+        "title": "Tightened title",
+        "body": "Do the work.",
+    }))
+    patches = _patch_list_profiles(["orchestrator", "engineer"])
+    for p in patches:
+        p.start()
+    try:
+        with patch(
+            "agent.auxiliary_client.get_text_auxiliary_client",
+            return_value=(client, "test-model"),
+        ), _patch_extra_body():
+            outcome = decomp.decompose_task(tid, author="me")
+    finally:
+        for p in patches:
+            p.stop()
+
+    assert outcome.ok, outcome.reason
+    messages = client.chat.completions.create.call_args.kwargs["messages"]
+    prompt = "\n".join(str(m.get("content", "")) for m in messages)
+    assert "engineer" in prompt
+    assert "role=business-profile" in prompt
+    assert "primary_worker=codex" in prompt
+    assert "preferred_external_workers=codex" in prompt
 
 
 def test_decompose_fanout_false_assigns_default_when_unassigned(kanban_home):

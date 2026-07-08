@@ -1072,6 +1072,7 @@
         error ? h("div", { className: "text-xs text-destructive px-2" }, error) : null,
         h(BoardColumns, {
           board: filteredBoard,
+          profilePolicies: (boardData && boardData.profile_policies) || {},
           laneByProfile,
           selectedIds,
           failedIds,
@@ -1091,6 +1092,7 @@
         selectedTaskId ? h(TaskDrawer, {
           taskId: selectedTaskId,
           boardSlug: board,
+          profilePolicies: (boardData && boardData.profile_policies) || {},
           onClose: function () { setSelectedTaskId(null); },
           onRefresh: loadBoard,
           renderMarkdown: renderMd,
@@ -1281,6 +1283,7 @@
   function DiagnosticCard(props) {
     const { t } = useI18n();
     const { diag, task, boardSlug, assignees, onRefresh } = props;
+    const profilePolicies = props.profilePolicies || {};
     const [busy, setBusy] = useState(false);
     const [msg, setMsg] = useState(null);
     const [copiedKey, setCopiedKey] = useState(null);
@@ -1382,6 +1385,9 @@
     const reassignAction = (diag.actions || []).find(function (a) {
       return a.kind === "reassign";
     });
+    const reassignOptions = profileAssigneeOptions(assignees, profilePolicies);
+    const reassignPolicyEntry = profilePolicyForAssignee(profilePolicies, reassignProfile);
+    const reassignWorkerPolicy = reassignPolicyEntry ? reassignPolicyEntry.worker_policy : null;
 
     const sevClass = "hermes-kanban-diag--" + (diag.severity || "warning");
     return h("div", { className: cn("hermes-kanban-diag", sevClass) },
@@ -1419,7 +1425,9 @@
           )
         : null,
       // Inline reassign picker — only shown when the diagnostic offers
-      // a reassign action. Profile list comes from the board payload.
+      // a reassign action. Profile options combine current task assignees
+      // with installed profiles from the policy lookup so recovery can route
+      // to a profile that has not yet appeared on this board.
       reassignAction
         ? h("div", { className: "hermes-kanban-diag-reassign-row" },
             h("span", { className: "hermes-kanban-diag-reassign-label" },
@@ -1430,10 +1438,25 @@
               onChange: function (e) { setReassignProfile(e.target.value); },
             },
               h("option", { value: "" }, "(unassigned)"),
-              (assignees || []).map(function (a) {
-                return h("option", { key: a, value: a }, a);
+              reassignOptions.map(function (a) {
+                const policyEntry = profilePolicyForAssignee(profilePolicies, a);
+                return h("option", { key: a, value: a }, profileOptionLabel(a, policyEntry));
               }),
             ),
+            reassignWorkerPolicy
+              ? h("span", {
+                  className: "text-[10px] text-muted-foreground",
+                  title: workerPolicyTitle(reassignPolicyEntry),
+                },
+                  "Selected profile routes to primary worker: ",
+                  reassignWorkerPolicy.primary_worker,
+                  reassignWorkerPolicy.preferred_external_workers.length
+                    ? " · Preferred external workers: " + reassignWorkerPolicy.preferred_external_workers.join(", ")
+                    : "",
+                  reassignWorkerPolicy.primary_worker !== "hermes"
+                    ? " · Metadata only: dispatcher still starts Hermes profiles until worker adapter registry lands."
+                    : "")
+              : null,
           )
         : null,
       h("div", { className: "hermes-kanban-diag-actions" },
@@ -1497,6 +1520,7 @@
                 task: props.task,
                 boardSlug: props.boardSlug,
                 assignees: props.assignees,
+                profilePolicies: props.profilePolicies || {},
                 onRefresh: props.onRefresh,
               });
             }),
@@ -1529,6 +1553,87 @@
   // auto-decompose toggle, plus per-profile description editing with
   // auto-generate). Backed by /orchestration + /profiles endpoints.
   // ---------------------------------------------------------------------
+
+  const ROLE_TYPE_OPTIONS = ["business-profile", "legacy-tool-lane"];
+  const PRIMARY_WORKER_OPTIONS = ["hermes", "codex", "claude-code", "pi", "human", "remote"];
+  const DEFAULT_WORKER_POLICY = {
+    primary_worker: "hermes",
+    preferred_external_workers: [],
+    external_worker_usage: "",
+  };
+
+  function normalizedWorkerPolicy(raw) {
+    const data = raw && typeof raw === "object" ? raw : {};
+    const preferredRaw = data.preferred_external_workers;
+    let preferred = [];
+    if (Array.isArray(preferredRaw)) {
+      preferred = preferredRaw.map(function (x) { return String(x || "").trim(); }).filter(Boolean);
+    } else if (typeof preferredRaw === "string") {
+      preferred = preferredRaw.split(",").map(function (x) { return x.trim(); }).filter(Boolean);
+    }
+    return {
+      primary_worker: String(data.primary_worker || DEFAULT_WORKER_POLICY.primary_worker).trim() || DEFAULT_WORKER_POLICY.primary_worker,
+      preferred_external_workers: preferred,
+      external_worker_usage: String(data.external_worker_usage || "").trim(),
+    };
+  }
+
+  function preferredWorkersToText(policy) {
+    return normalizedWorkerPolicy(policy).preferred_external_workers.join(", ");
+  }
+
+  function parsePreferredWorkers(value) {
+    return String(value || "")
+      .split(",")
+      .map(function (x) { return x.trim(); })
+      .filter(Boolean);
+  }
+
+  function profilePolicyForAssignee(profilePolicies, assignee) {
+    if (!assignee || !profilePolicies) return null;
+    const entry = profilePolicies[assignee];
+    if (!entry) return null;
+    return {
+      role_type: entry.role_type || "business-profile",
+      worker_policy: normalizedWorkerPolicy(entry.worker_policy),
+    };
+  }
+
+  function profileAssigneeOptions(assignees, profilePolicies) {
+    const seen = new Set();
+    const out = [];
+    function add(name) {
+      const v = String(name || "").trim();
+      if (!v || seen.has(v)) return;
+      seen.add(v);
+      out.push(v);
+    }
+    (assignees || []).forEach(add);
+    Object.keys(profilePolicies || {}).sort().forEach(add);
+    return out;
+  }
+
+  function profileOptionLabel(profileName, policyEntry) {
+    if (!policyEntry) return profileName;
+    const policy = normalizedWorkerPolicy(policyEntry.worker_policy);
+    return profileName + " (worker: " + policy.primary_worker + ")";
+  }
+
+  function workerPolicyTitle(policyEntry) {
+    if (!policyEntry) return "";
+    const policy = normalizedWorkerPolicy(policyEntry.worker_policy);
+    const bits = [
+      "Role type: " + (policyEntry.role_type || "business-profile"),
+      "Primary worker: " + policy.primary_worker,
+    ];
+    if (policy.preferred_external_workers.length) {
+      bits.push("Preferred external workers: " + policy.preferred_external_workers.join(", "));
+    }
+    if (policy.external_worker_usage) {
+      bits.push("External worker usage: " + policy.external_worker_usage);
+    }
+    return bits.join(" · ");
+  }
 
   function OrchestrationPanel() {
     const [expanded, setExpanded] = useState(false);
@@ -1571,15 +1676,15 @@
       });
     };
 
-    const saveProfileDescription = function (name, description) {
+    const saveProfileDescription = function (name, payload) {
       setBusy(function (b) { return Object.assign({}, b, { [name]: "save" }); });
       return SDK.fetchJSON(`${API}/profiles/${encodeURIComponent(name)}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ description: description }),
+        body: JSON.stringify(payload || {}),
       }).then(function () {
         loadAll();
-        setMsg({ ok: true, text: `Description saved for ${name}.` });
+        setMsg({ ok: true, text: `Profile routing saved for ${name}.` });
       }).catch(function (err) {
         setMsg({ ok: false, text: "Save failed: " + (err.message || String(err)) });
       }).then(function () {
@@ -1737,9 +1842,9 @@
 
         h("div", { className: "border-t pt-3" },
           h(Label, { className: "text-xs text-muted-foreground" },
-            "Profile descriptions"),
+            "Profile routing & workers"),
           h("div", { className: "text-[10px] text-muted-foreground pb-2" },
-            "Descriptions guide the decomposer's routing. Click ⚗ to auto-generate, or edit and save."),
+            "Descriptions guide the decomposer's routing. Worker policy is metadata until worker adapter registry lands."),
           profiles.length === 0
             ? h("div", { className: "text-xs text-muted-foreground" }, "No profiles installed.")
             : h("div", { className: "flex flex-col gap-2" },
@@ -1761,14 +1866,39 @@
   function ProfileDescriptionRow(props) {
     const p = props.profile;
     const [draft, setDraft] = useState(p.description || "");
+    const [roleType, setRoleType] = useState(p.role_type || "business-profile");
+    const [primaryWorker, setPrimaryWorker] = useState(normalizedWorkerPolicy(p.worker_policy).primary_worker);
+    const [preferredDraft, setPreferredDraft] = useState(preferredWorkersToText(p.worker_policy));
+    const [usageDraft, setUsageDraft] = useState(normalizedWorkerPolicy(p.worker_policy).external_worker_usage);
     const busy = props.busy;
     // Re-sync the local draft if the server-side description changes (e.g.
     // after auto-generate). Cheap because re-runs only happen on prop change.
     useEffect(function () {
       setDraft(p.description || "");
-    }, [p.description]);
+      setRoleType(p.role_type || "business-profile");
+      setPrimaryWorker(normalizedWorkerPolicy(p.worker_policy).primary_worker);
+      setPreferredDraft(preferredWorkersToText(p.worker_policy));
+      setUsageDraft(normalizedWorkerPolicy(p.worker_policy).external_worker_usage);
+    }, [p.description, p.role_type, p.worker_policy]);
 
     const tag = p.description_auto && p.description ? " [auto, review]" : "";
+    const currentPolicy = normalizedWorkerPolicy(p.worker_policy);
+    const changed = draft !== (p.description || "")
+      || roleType !== (p.role_type || "business-profile")
+      || primaryWorker !== currentPolicy.primary_worker
+      || preferredDraft !== preferredWorkersToText(p.worker_policy)
+      || usageDraft !== currentPolicy.external_worker_usage;
+    const save = function () {
+      props.onSave(p.name, {
+        description: draft,
+        role_type: roleType,
+        worker_policy: {
+          primary_worker: primaryWorker,
+          preferred_external_workers: parsePreferredWorkers(preferredDraft),
+          external_worker_usage: usageDraft,
+        },
+      });
+    };
     return h("div", { className: "flex flex-col gap-1 border-l-2 pl-2",
       style: { borderColor: p.description ? "#888" : "#cc6" } },
       h("div", { className: "flex items-center gap-2 text-xs" },
@@ -1781,18 +1911,67 @@
           ? h("span", { className: "text-[10px] text-yellow-600" }, "⚠ no description")
           : null,
       ),
-      h("div", { className: "flex items-center gap-2" },
-        h(Input, {
-          value: draft,
-          onChange: function (e) { setDraft(e.target.value); },
-          placeholder: "What is this profile good at?",
-          className: "h-7 text-xs flex-1",
-        }),
+      h("div", { className: "grid gap-2 md:grid-cols-[1.2fr_0.8fr_0.8fr]" },
+        h("label", { className: "flex flex-col gap-1 text-[10px] text-muted-foreground" },
+          "Description",
+          h(Input, {
+            value: draft,
+            onChange: function (e) { setDraft(e.target.value); },
+            placeholder: "What is this profile good at?",
+            className: "h-7 text-xs",
+          }),
+        ),
+        h("label", { className: "flex flex-col gap-1 text-[10px] text-muted-foreground" },
+          "Role type",
+          h(Select, Object.assign({
+            value: roleType,
+            className: "h-7 text-xs",
+          }, selectChangeHandler(function (v) {
+            setRoleType(v || "business-profile");
+          })),
+            ROLE_TYPE_OPTIONS.map(function (value) {
+              return h(SelectOption, { key: value, value: value }, value);
+            }),
+          ),
+        ),
+        h("label", { className: "flex flex-col gap-1 text-[10px] text-muted-foreground" },
+          "Primary worker",
+          h(Select, Object.assign({
+            value: primaryWorker,
+            className: "h-7 text-xs",
+          }, selectChangeHandler(function (v) {
+            setPrimaryWorker(v || "hermes");
+          })),
+            PRIMARY_WORKER_OPTIONS.map(function (value) {
+              return h(SelectOption, { key: value, value: value }, value);
+            }),
+          ),
+        ),
+      ),
+      h("div", { className: "grid gap-2 md:grid-cols-[1fr_1fr_auto_auto]" },
+        h("label", { className: "flex flex-col gap-1 text-[10px] text-muted-foreground" },
+          "Preferred external workers",
+          h(Input, {
+            value: preferredDraft,
+            onChange: function (e) { setPreferredDraft(e.target.value); },
+            placeholder: "codex, claude-code",
+            className: "h-7 text-xs",
+          }),
+        ),
+        h("label", { className: "flex flex-col gap-1 text-[10px] text-muted-foreground" },
+          "External worker usage",
+          h(Input, {
+            value: usageDraft,
+            onChange: function (e) { setUsageDraft(e.target.value); },
+            placeholder: "When should external workers be preferred?",
+            className: "h-7 text-xs",
+          }),
+        ),
         h(Button, {
-          onClick: function () { props.onSave(p.name, draft); },
+          onClick: save,
           size: "sm",
-          disabled: !!busy || draft === (p.description || ""),
-          title: "Save the description above as user-authored",
+          disabled: !!busy || !changed,
+          title: "Save profile description, role type, and worker policy",
         }, busy === "save" ? "Saving…" : "Save"),
         h(Button, {
           onClick: function () { props.onAuto(p.name, true); },
@@ -1801,6 +1980,10 @@
           title: "Auto-generate a description from this profile's skills and model",
         }, busy === "auto" ? "Generating…" : "⚗ Auto"),
       ),
+      primaryWorker !== "hermes"
+        ? h("div", { className: "text-[10px] text-yellow-700 dark:text-yellow-300" },
+            "Metadata only: dispatcher still starts Hermes profiles until worker adapter registry lands.")
+        : null,
     );
   }
 
@@ -2384,6 +2567,7 @@
         return h(Column, {
           key: col.name,
           column: col,
+          profilePolicies: props.profilePolicies || {},
           laneByProfile: props.laneByProfile,
           selectedIds: props.selectedIds,
           failedIds: props.failedIds,
@@ -2522,6 +2706,7 @@
                   lane.tasks.map(function (tk) {
                     return h(TaskCard, {
                       key: tk.id, task: tk,
+                      profilePolicies: props.profilePolicies || {},
                       selected: props.selectedIds.has(tk.id),
                       failed: props.failedIds && props.failedIds.has(tk.id),
                       draggingTaskId: props.draggingTaskId,
@@ -2536,6 +2721,7 @@
             : props.column.tasks.map(function (tk) {
                 return h(TaskCard, {
                   key: tk.id, task: tk,
+                  profilePolicies: props.profilePolicies || {},
                   selected: props.selectedIds.has(tk.id),
                   failed: props.failedIds && props.failedIds.has(tk.id),
                   draggingTaskId: props.draggingTaskId,
@@ -2628,6 +2814,8 @@
 
     const progress = t.progress;
     const needsAssignee = t.status === "ready" && !t.assignee;
+    const policyEntry = profilePolicyForAssignee(props.profilePolicies, t.assignee);
+    const workerPolicy = policyEntry ? policyEntry.worker_policy : null;
 
     return h("div", {
       ref: cardRef,
@@ -2716,6 +2904,12 @@
                               ? tx(i18n, "needsAssigneeHint", "Dependencies are satisfied, but the dispatcher skips this task until you assign a profile.")
                               : "No profile assigned." },
                   tx(i18n, "unassigned", "unassigned")),
+            workerPolicy
+              ? h("span", {
+                  className: "hermes-kanban-count",
+                  title: workerPolicyTitle(policyEntry),
+                }, "worker: ", workerPolicy.primary_worker)
+              : null,
             t.comment_count > 0
               ? h("span", { className: "hermes-kanban-count",
                             title: `${t.comment_count} comment${t.comment_count === 1 ? "" : "s"} on this task` }, "💬 ", t.comment_count)
@@ -3167,6 +3361,7 @@
         err ? h("div", { className: "p-4 text-sm text-destructive" }, err) :
         data ? h(TaskDetail, {
           data, editing, setEditing,
+          profilePolicies: props.profilePolicies || {},
           renderMarkdown: props.renderMarkdown,
           allTasks: props.allTasks,
           assignees: props.assignees || [],
@@ -3322,6 +3517,7 @@
     const events = props.data.events || [];
     const attachments = props.data.attachments || [];
     const links = props.data.links || { parents: [], children: [] };
+    const policyEntry = profilePolicyForAssignee(props.profilePolicies, t.assignee);
 
     return h("div", { className: "hermes-kanban-drawer-body" },
       h("div", { className: "hermes-kanban-drawer-title" },
@@ -3342,7 +3538,7 @@
       ),
       h("div", { className: "hermes-kanban-drawer-meta" },
         h(MetaRow, { label: tx(i18n, "status", "Status"), value: t.status }),
-        h(AssigneeEditor, { task: t, onPatch: props.onPatch }),
+        h(AssigneeEditor, { task: t, profilePolicy: policyEntry, onPatch: props.onPatch }),
         h(PriorityEditor, { task: t, onPatch: props.onPatch }),
         t.tenant ? h(MetaRow, { label: tx(i18n, "tenant", "Tenant"), value: t.tenant }) : null,
         h(MetaRow, {
@@ -3371,6 +3567,7 @@
         task: t,
         boardSlug: props.boardSlug,
         assignees: props.assignees,
+        profilePolicies: props.profilePolicies || {},
         diagnostics: t.diagnostics || [],
         onRefresh: props.onRefresh,
       }),
@@ -3635,13 +3832,27 @@
     const [v, setV] = useState(props.task.assignee || "");
     useEffect(function () { setV(props.task.assignee || ""); }, [props.task.assignee]);
     if (!editing) {
+      const policyEntry = props.profilePolicy;
+      const workerPolicy = policyEntry ? policyEntry.worker_policy : null;
       return h("div", { className: "hermes-kanban-meta-row" },
         h("span", { className: "hermes-kanban-meta-label" }, tx(t, "assignee", "Assignee")),
-        h("span", {
-          className: "hermes-kanban-meta-value hermes-kanban-editable",
-          onClick: function () { setEditing(true); },
-          title: tx(t, "clickToEditAssignee", "Click to edit assignee"),
-        }, props.task.assignee || tx(t, "unassigned", "unassigned")),
+        h("span", { className: "hermes-kanban-meta-value" },
+          h("span", {
+            className: "hermes-kanban-editable",
+            onClick: function () { setEditing(true); },
+            title: tx(t, "clickToEditAssignee", "Click to edit assignee"),
+          }, props.task.assignee || tx(t, "unassigned", "unassigned")),
+          workerPolicy
+            ? h("span", {
+                className: "ml-2 text-[10px] text-muted-foreground",
+                title: workerPolicyTitle(policyEntry),
+              },
+                "Primary worker: ", workerPolicy.primary_worker,
+                workerPolicy.preferred_external_workers.length
+                  ? " · Preferred external workers: " + workerPolicy.preferred_external_workers.join(", ")
+                  : "")
+            : null,
+        ),
       );
     }
     const save = function () {

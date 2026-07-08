@@ -704,6 +704,36 @@ class TestListProfiles:
         assert profiles[0].name == "default"
         assert profiles[0].is_default is True
 
+    def test_profile_info_includes_worker_policy_metadata(self, profile_env):
+        profile_dir = create_profile("engineer", no_alias=True)
+        profiles.write_profile_meta(
+            profile_dir,
+            role_type="legacy-tool-lane",
+            worker_policy={
+                "primary_worker": "codex",
+                "preferred_external_workers": ["codex", "pi"],
+                "external_worker_usage": "visible thread tasks",
+            },
+        )
+
+        rows = {p.name: p for p in list_profiles()}
+        engineer = rows["engineer"]
+        assert engineer.role_type == "legacy-tool-lane"
+        assert engineer.worker_policy == {
+            "primary_worker": "codex",
+            "preferred_external_workers": ["codex", "pi"],
+            "external_worker_usage": "visible thread tasks",
+        }
+
+    def test_list_profiles_tolerates_corrupt_profile_metadata(self, profile_env):
+        profile_dir = create_profile("broken-meta", no_alias=True)
+        (profile_dir / "profile.yaml").write_text("not: valid: yaml: [unclosed")
+
+        rows = {p.name: p for p in list_profiles()}
+        broken = rows["broken-meta"]
+        assert broken.role_type == "business-profile"
+        assert broken.worker_policy["primary_worker"] == "hermes"
+
 
 # ===================================================================
 # TestActiveProfile
@@ -1639,6 +1669,8 @@ class TestEdgeCases:
         assert default.is_default is True
         assert default.gateway_running is False
         assert default.skill_count == 0
+        assert default.role_type == "business-profile"
+        assert default.worker_policy["primary_worker"] == "hermes"
 
     def test_gateway_running_check_with_pid_file(self, profile_env):
         """Verify _check_gateway_running uses the shared gateway PID validator."""

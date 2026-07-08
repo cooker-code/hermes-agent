@@ -18,6 +18,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from hermes_cli import kanban_db as kb
+from hermes_cli import profiles as profiles_mod
 
 
 # ---------------------------------------------------------------------------
@@ -59,6 +60,17 @@ def client(kanban_home):
     return TestClient(app)
 
 
+def _make_profile(home: Path, name: str) -> Path:
+    profile_dir = home / "profiles" / name
+    profile_dir.mkdir(parents=True)
+    return profile_dir
+
+
+def _dashboard_bundle_text() -> str:
+    repo_root = Path(__file__).resolve().parents[2]
+    return (repo_root / "plugins" / "kanban" / "dashboard" / "dist" / "index.js").read_text()
+
+
 # ---------------------------------------------------------------------------
 # GET /board on an empty DB
 # ---------------------------------------------------------------------------
@@ -76,6 +88,7 @@ def test_board_empty(client):
     assert all(len(c["tasks"]) == 0 for c in data["columns"])
     assert data["tenants"] == []
     assert data["assignees"] == []
+    assert isinstance(data["profile_policies"], dict)
     assert data["latest_event_id"] == 0
 
 
@@ -112,6 +125,118 @@ def test_create_task_appears_on_board(client):
     assert ready["tasks"][0]["id"] == task_id
     assert "acme" in data["tenants"]
     assert "researcher" in data["assignees"]
+
+
+def test_profiles_api_returns_worker_policy(client, kanban_home):
+    profile_dir = _make_profile(kanban_home, "researcher")
+    profiles_mod.write_profile_meta(
+        profile_dir,
+        description="does research",
+        role_type="legacy-tool-lane",
+        worker_policy={
+            "primary_worker": "codex",
+            "preferred_external_workers": ["codex"],
+            "external_worker_usage": "visible thread tasks",
+        },
+    )
+
+    r = client.get("/api/plugins/kanban/profiles")
+    assert r.status_code == 200
+    profiles = {p["name"]: p for p in r.json()["profiles"]}
+    assert profiles["researcher"]["description"] == "does research"
+    assert profiles["researcher"]["role_type"] == "legacy-tool-lane"
+    assert profiles["researcher"]["worker_policy"] == {
+        "primary_worker": "codex",
+        "preferred_external_workers": ["codex"],
+        "external_worker_usage": "visible thread tasks",
+    }
+
+
+def test_profile_patch_description_preserves_worker_policy(client, kanban_home):
+    profile_dir = _make_profile(kanban_home, "researcher")
+    profiles_mod.write_profile_meta(
+        profile_dir,
+        role_type="legacy-tool-lane",
+        worker_policy={
+            "primary_worker": "codex",
+            "preferred_external_workers": ["codex"],
+            "external_worker_usage": "visible thread tasks",
+        },
+    )
+
+    r = client.patch(
+        "/api/plugins/kanban/profiles/researcher",
+        json={"description": "updated description"},
+    )
+    assert r.status_code == 200, r.text
+    meta = profiles_mod.read_profile_meta(profile_dir)
+    assert meta["description"] == "updated description"
+    assert meta["role_type"] == "legacy-tool-lane"
+    assert meta["worker_policy"]["primary_worker"] == "codex"
+    assert meta["worker_policy"]["preferred_external_workers"] == ["codex"]
+
+
+def test_profile_patch_worker_policy_preserves_description(client, kanban_home):
+    profile_dir = _make_profile(kanban_home, "researcher")
+    profiles_mod.write_profile_meta(
+        profile_dir,
+        description="curated",
+        description_auto=False,
+    )
+
+    r = client.patch(
+        "/api/plugins/kanban/profiles/researcher",
+        json={
+            "role_type": "legacy-tool-lane",
+            "worker_policy": {
+                "primary_worker": "claude-code",
+                "preferred_external_workers": ["claude-code", "pi"],
+                "external_worker_usage": "terminal-heavy debugging",
+            },
+        },
+    )
+    assert r.status_code == 200, r.text
+    meta = profiles_mod.read_profile_meta(profile_dir)
+    assert meta["description"] == "curated"
+    assert meta["description_auto"] is False
+    assert meta["role_type"] == "legacy-tool-lane"
+    assert meta["worker_policy"]["primary_worker"] == "claude-code"
+    assert meta["worker_policy"]["preferred_external_workers"] == ["claude-code", "pi"]
+
+
+def test_board_returns_profile_policy_lookup(client, kanban_home):
+    profile_dir = _make_profile(kanban_home, "researcher")
+    profiles_mod.write_profile_meta(
+        profile_dir,
+        worker_policy={
+            "primary_worker": "codex",
+            "preferred_external_workers": ["codex"],
+            "external_worker_usage": "visible thread tasks",
+        },
+    )
+    client.post(
+        "/api/plugins/kanban/tasks",
+        json={"title": "Research LLM caching", "assignee": "researcher"},
+    )
+
+    r = client.get("/api/plugins/kanban/board")
+    assert r.status_code == 200
+    data = r.json()
+    assert data["assignees"] == ["researcher"]
+    assert data["profile_policies"]["researcher"]["worker_policy"] == {
+        "primary_worker": "codex",
+        "preferred_external_workers": ["codex"],
+        "external_worker_usage": "visible thread tasks",
+    }
+
+
+def test_dashboard_bundle_contains_worker_policy_ui_strings():
+    bundle = _dashboard_bundle_text()
+    assert "Profile routing & workers" in bundle
+    assert "Metadata only: dispatcher still starts Hermes profiles until worker adapter registry lands." in bundle
+    assert "Primary worker" in bundle
+    assert "Preferred external workers" in bundle
+    assert "Selected profile routes to primary worker" in bundle
 
 
 def test_scheduled_tasks_have_their_own_column_not_todo(client):

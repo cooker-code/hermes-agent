@@ -28,7 +28,7 @@ import stat
 import subprocess
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import List, Optional, Tuple
 
@@ -650,6 +650,11 @@ class ProfileInfo:
     # surfaces a "review" badge in this case so the user can edit or
     # accept.
     description_auto: bool = False
+    # Profile metadata used by Kanban routing. These fields describe
+    # the business role and preferred execution policy; dispatcher
+    # behavior still resolves separately.
+    role_type: str = "business-profile"
+    worker_policy: dict = field(default_factory=dict)
 
 
 def _read_distribution_meta(profile_dir: Path) -> tuple:
@@ -812,29 +817,73 @@ def _profile_yaml_path(profile_dir: Path) -> Path:
     return profile_dir / "profile.yaml"
 
 
+_DEFAULT_ROLE_TYPE = "business-profile"
+_DEFAULT_WORKER_POLICY = {
+    "primary_worker": "hermes",
+    "preferred_external_workers": [],
+    "external_worker_usage": "",
+}
+
+
+def _normalize_worker_policy(value: object) -> dict:
+    """Return the stable worker-policy payload exposed to callers."""
+    data = value if isinstance(value, dict) else {}
+    primary = str(data.get("primary_worker") or _DEFAULT_WORKER_POLICY["primary_worker"]).strip()
+    if not primary:
+        primary = _DEFAULT_WORKER_POLICY["primary_worker"]
+
+    preferred_raw = data.get("preferred_external_workers")
+    if isinstance(preferred_raw, str):
+        preferred_iter = preferred_raw.split(",")
+    elif isinstance(preferred_raw, (list, tuple, set)):
+        preferred_iter = preferred_raw
+    else:
+        preferred_iter = []
+    preferred = []
+    for item in preferred_iter:
+        text = str(item or "").strip()
+        if text:
+            preferred.append(text)
+
+    usage = str(data.get("external_worker_usage") or "").strip()
+    return {
+        "primary_worker": primary,
+        "preferred_external_workers": preferred,
+        "external_worker_usage": usage,
+    }
+
+
+def _normalize_profile_meta(data: object) -> dict:
+    """Normalize raw ``profile.yaml`` data to the public metadata contract."""
+    raw = data if isinstance(data, dict) else {}
+    role_type = str(raw.get("role_type") or _DEFAULT_ROLE_TYPE).strip()
+    if not role_type:
+        role_type = _DEFAULT_ROLE_TYPE
+    return {
+        "description": str(raw.get("description") or "").strip(),
+        "description_auto": bool(raw.get("description_auto", False)),
+        "role_type": role_type,
+        "worker_policy": _normalize_worker_policy(raw.get("worker_policy")),
+    }
+
+
 def read_profile_meta(profile_dir: Path) -> dict:
     """Read ``<profile_dir>/profile.yaml`` and return a dict.
 
-    Returns ``{"description": "", "description_auto": False}`` when the
-    file is missing or unreadable. Never raises — a corrupt
-    profile.yaml on an unrelated profile must not break
+    Returns normalized defaults when the file is missing or unreadable. Never
+    raises — a corrupt profile.yaml on an unrelated profile must not break
     ``hermes profile list``.
     """
     path = _profile_yaml_path(profile_dir)
     if not path.is_file():
-        return {"description": "", "description_auto": False}
+        return _normalize_profile_meta({})
     try:
         import yaml
         with open(path, "r", encoding="utf-8") as f:
             data = yaml.safe_load(f) or {}
     except Exception:
-        return {"description": "", "description_auto": False}
-    if not isinstance(data, dict):
-        return {"description": "", "description_auto": False}
-    return {
-        "description": str(data.get("description") or "").strip(),
-        "description_auto": bool(data.get("description_auto", False)),
-    }
+        return _normalize_profile_meta({})
+    return _normalize_profile_meta(data)
 
 
 def write_profile_meta(
@@ -842,6 +891,8 @@ def write_profile_meta(
     *,
     description: Optional[str] = None,
     description_auto: Optional[bool] = None,
+    role_type: Optional[str] = None,
+    worker_policy: Optional[dict] = None,
 ) -> None:
     """Update ``<profile_dir>/profile.yaml`` in place.
 
@@ -866,6 +917,13 @@ def write_profile_meta(
         existing["description"] = description.strip()
     if description_auto is not None:
         existing["description_auto"] = bool(description_auto)
+    if role_type is not None:
+        existing["role_type"] = role_type.strip() or _DEFAULT_ROLE_TYPE
+    if worker_policy is not None:
+        current_policy = existing.get("worker_policy")
+        merged_policy = dict(current_policy) if isinstance(current_policy, dict) else {}
+        merged_policy.update(worker_policy)
+        existing["worker_policy"] = _normalize_worker_policy(merged_policy)
     with open(path, "w", encoding="utf-8") as f:
         yaml.safe_dump(existing, f, sort_keys=False, default_flow_style=False)
 
@@ -899,6 +957,8 @@ def list_profiles() -> List[ProfileInfo]:
             distribution_source=dist_source,
             description=meta.get("description", ""),
             description_auto=meta.get("description_auto", False),
+            role_type=meta.get("role_type", _DEFAULT_ROLE_TYPE),
+            worker_policy=meta.get("worker_policy", _normalize_worker_policy({})),
         ))
 
     # Named profiles
@@ -941,6 +1001,8 @@ def list_profiles() -> List[ProfileInfo]:
                 distribution_source=dist_source,
                 description=meta.get("description", ""),
                 description_auto=meta.get("description_auto", False),
+                role_type=meta.get("role_type", _DEFAULT_ROLE_TYPE),
+                worker_policy=meta.get("worker_policy", _normalize_worker_policy({})),
             ))
 
     return profiles

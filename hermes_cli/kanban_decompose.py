@@ -230,10 +230,21 @@ def _build_roster() -> tuple[list[dict], set[str]]:
         return roster, valid
     for p in all_profiles:
         desc = (p.description or "").strip()
+        worker_policy = getattr(p, "worker_policy", None)
+        if not isinstance(worker_policy, dict):
+            worker_policy = {}
         roster.append({
             "name": p.name,
             "description": desc or f"(no description; profile named {p.name!r})",
             "has_description": bool(desc),
+            "role_type": getattr(p, "role_type", "business-profile") or "business-profile",
+            "worker_policy": {
+                "primary_worker": str(worker_policy.get("primary_worker") or "hermes"),
+                "preferred_external_workers": list(
+                    worker_policy.get("preferred_external_workers") or []
+                ),
+                "external_worker_usage": str(worker_policy.get("external_worker_usage") or ""),
+            },
         })
         valid.add(p.name)
     return roster, valid
@@ -245,7 +256,18 @@ def _format_roster(roster: list[dict]) -> str:
     lines = []
     for entry in roster:
         tag = "" if entry["has_description"] else " ⚠ undescribed"
-        lines.append(f"  - {entry['name']}{tag}: {entry['description']}")
+        policy = entry.get("worker_policy") or {}
+        preferred = policy.get("preferred_external_workers") or []
+        hint = (
+            f" role={entry.get('role_type') or 'business-profile'};"
+            f" primary_worker={policy.get('primary_worker') or 'hermes'}"
+        )
+        if preferred:
+            hint += "; preferred_external_workers=" + ", ".join(str(x) for x in preferred)
+        usage = str(policy.get("external_worker_usage") or "").strip()
+        if usage:
+            hint += f"; external_worker_usage={usage}"
+        lines.append(f"  - {entry['name']}{tag}: {entry['description']} ({hint})")
     return "\n".join(lines)
 
 

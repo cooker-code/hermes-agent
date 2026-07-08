@@ -56,6 +56,40 @@ log = logging.getLogger(__name__)
 router = APIRouter()
 
 
+def _model_field_was_set(model: BaseModel, field_name: str) -> bool:
+    """Return whether a pydantic v1/v2 model received a field explicitly."""
+    fields_set = getattr(model, "model_fields_set", None)
+    if fields_set is None:
+        fields_set = getattr(model, "__fields_set__", set())
+    return field_name in fields_set
+
+
+def _profile_policy_lookup() -> dict[str, dict[str, Any]]:
+    """Return installed profile policy metadata keyed by profile name."""
+    try:
+        from hermes_cli import profiles as profiles_mod
+        profiles = profiles_mod.list_profiles()
+    except Exception as exc:
+        log.warning("kanban dashboard: failed to list profile policies: %s", exc)
+        return {}
+    lookup: dict[str, dict[str, Any]] = {}
+    for profile in profiles:
+        worker_policy = getattr(profile, "worker_policy", None)
+        if not isinstance(worker_policy, dict):
+            worker_policy = {}
+        lookup[profile.name] = {
+            "role_type": getattr(profile, "role_type", "business-profile") or "business-profile",
+            "worker_policy": {
+                "primary_worker": str(worker_policy.get("primary_worker") or "hermes"),
+                "preferred_external_workers": list(
+                    worker_policy.get("preferred_external_workers") or []
+                ),
+                "external_worker_usage": str(worker_policy.get("external_worker_usage") or ""),
+            },
+        }
+    return lookup
+
+
 # ---------------------------------------------------------------------------
 # Auth helper — WebSocket only (HTTP routes live behind the dashboard's
 # existing plugin-bypass; this is documented above).
@@ -503,6 +537,7 @@ def get_board(
             ],
             "tenants": tenants,
             "assignees": assignees,
+            "profile_policies": _profile_policy_lookup(),
             "latest_event_id": int(latest_event_id),
             "now": int(time.time()),
         }
@@ -2106,6 +2141,8 @@ _EVENT_POLL_SECONDS = 0.3
 
 class DescribeBody(BaseModel):
     description: Optional[str] = None  # explicit user-authored text
+    role_type: Optional[str] = None
+    worker_policy: Optional[dict[str, Any]] = None
 
 
 class DescribeAutoBody(BaseModel):
@@ -2135,6 +2172,12 @@ def list_profile_roster():
                 "provider": p.provider or "",
                 "description": p.description or "",
                 "description_auto": bool(p.description_auto),
+                "role_type": getattr(p, "role_type", "business-profile") or "business-profile",
+                "worker_policy": getattr(p, "worker_policy", None) or {
+                    "primary_worker": "hermes",
+                    "preferred_external_workers": [],
+                    "external_worker_usage": "",
+                },
                 "skill_count": int(p.skill_count or 0),
             }
             for p in profiles
@@ -2162,17 +2205,33 @@ def update_profile_description(profile_name: str, payload: DescribeBody):
             profile_dir = profiles_mod.get_profile_dir(canon)
         if not profile_dir.is_dir():
             raise HTTPException(status_code=404, detail=f"profile '{profile_name}' not found")
-        text = (payload.description or "").strip()
+        description_set = _model_field_was_set(payload, "description")
+        text = (payload.description or "").strip() if description_set else None
         profiles_mod.write_profile_meta(
             profile_dir,
             description=text,
-            description_auto=False,
+            description_auto=False if description_set else None,
+            role_type=(payload.role_type if _model_field_was_set(payload, "role_type") else None),
+            worker_policy=(
+                payload.worker_policy if _model_field_was_set(payload, "worker_policy") else None
+            ),
         )
+        meta = profiles_mod.read_profile_meta(profile_dir)
     except HTTPException:
         raise
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"failed to update profile: {exc}")
-    return {"ok": True, "profile": canon, "description": text}
+    return {
+        "ok": True,
+        "profile": canon,
+        "description": meta.get("description", ""),
+        "role_type": meta.get("role_type", "business-profile"),
+        "worker_policy": meta.get("worker_policy") or {
+            "primary_worker": "hermes",
+            "preferred_external_workers": [],
+            "external_worker_usage": "",
+        },
+    }
 
 
 @router.post("/profiles/{profile_name}/describe-auto")
