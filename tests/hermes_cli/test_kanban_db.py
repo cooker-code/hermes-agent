@@ -2952,6 +2952,94 @@ class TestSharedBoardPaths:
         assert env["HERMES_KANBAN_TASK"] == "t_dispatch_env"
         assert env["HERMES_KANBAN_BRANCH"] == "wt/t_dispatch_env"
 
+    def test_dispatcher_spawn_launches_reviewer_profile_with_kanban_task_prompt(
+        self, tmp_path, monkeypatch
+    ):
+        """Pin the Kanban -> reviewer -> Hermes worker contract.
+
+        The Codex app-server hop happens inside the reviewer profile's Hermes
+        worker. The dispatcher must therefore launch the profile worker with
+        the exact task prompt and shared board/run context that lets the later
+        Codex session be traced back to the Kanban card.
+        """
+        default_home = tmp_path / ".hermes"
+        reviewer_home = default_home / "profiles" / "reviewer"
+        workspace = tmp_path / "workspace"
+        reviewer_home.mkdir(parents=True)
+        workspace.mkdir()
+        self._set_home(monkeypatch, tmp_path, default_home)
+        monkeypatch.setattr(
+            kb, "_resolve_hermes_argv",
+            lambda: ["/opt/hermes/bin/hermes"],
+        )
+        monkeypatch.setattr(kb, "_resolve_worker_cli_toolsets", lambda _home: None)
+
+        captured = {}
+
+        class _FakePopen:
+            def __init__(self, cmd, **kwargs):
+                captured["cmd"] = cmd
+                captured["cwd"] = kwargs.get("cwd")
+                captured["env"] = kwargs.get("env", {})
+                captured["stdout"] = kwargs.get("stdout")
+                self.pid = 5150
+
+        monkeypatch.setattr("subprocess.Popen", _FakePopen)
+
+        task = kb.Task(
+            id="t_codex_link",
+            title="verify reviewer codex session",
+            body=None,
+            assignee="reviewer",
+            status="ready",
+            priority=0,
+            created_by=None,
+            created_at=0,
+            started_at=None,
+            completed_at=None,
+            workspace_kind="dir",
+            workspace_path=str(workspace),
+            claim_lock="claim-abc",
+            claim_expires=123,
+            tenant=None,
+            current_run_id=27,
+        )
+
+        try:
+            pid = kb._default_spawn(task, str(workspace), board="codex-smoke")
+        finally:
+            stdout = captured.get("stdout")
+            if stdout is not None:
+                stdout.close()
+
+        assert pid == 5150
+        assert captured["cmd"] == [
+            "/opt/hermes/bin/hermes",
+            "-p",
+            "reviewer",
+            "--accept-hooks",
+            "chat",
+            "-q",
+            "work kanban task t_codex_link",
+        ]
+        assert captured["cwd"] == str(workspace)
+
+        env = captured["env"]
+        assert env["HERMES_HOME"] == str(reviewer_home)
+        assert env["HERMES_PROFILE"] == "reviewer"
+        assert env["HERMES_KANBAN_TASK"] == "t_codex_link"
+        assert env["HERMES_KANBAN_RUN_ID"] == "27"
+        assert env["HERMES_KANBAN_CLAIM_LOCK"] == "claim-abc"
+        assert env["HERMES_KANBAN_BOARD"] == "codex-smoke"
+        assert env["HERMES_KANBAN_DB"] == str(
+            default_home / "kanban" / "boards" / "codex-smoke" / "kanban.db"
+        )
+        assert env["HERMES_KANBAN_WORKSPACES_ROOT"] == str(
+            default_home / "kanban" / "boards" / "codex-smoke" / "workspaces"
+        )
+        assert env["HERMES_KANBAN_WORKSPACE"] == str(workspace)
+        assert env["TERMINAL_CWD"] == str(workspace)
+
 
 # ---------------------------------------------------------------------------
 # latest_summary / latest_summaries — surface task_runs.summary handoffs
