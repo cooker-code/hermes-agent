@@ -221,6 +221,28 @@ source .venv/bin/activate   # or: source venv/bin/activate
 `$HOME/.hermes/hermes-agent/venv` (for worktrees that share a venv with the
 main checkout).
 
+## Trellis Skill Lookup
+
+When a workflow breadcrumb names a Trellis skill such as `trellis-brainstorm`,
+do not assume it lives in an OpenAI runtime plugin cache. In this repository,
+project-local Trellis skills are installed under:
+
+```bash
+.agents/skills/<skill-name>/SKILL.md
+```
+
+Preferred lookup order before declaring a Trellis skill missing:
+
+1. Check the project-local path, for example
+   `.agents/skills/trellis-brainstorm/SKILL.md`.
+2. Check project Codex skills under `.codex/skills/` if present.
+3. Check user skills under `~/.agents/skills/` and `~/.codex/skills/`.
+4. Only then check plugin caches such as
+   `~/.codex/plugins/cache/openai-primary-runtime/`.
+
+If a lookup fails in one root, report it as a path/root mismatch, not as
+"the skill is missing", until the other roots have also been checked.
+
 ## Project Structure
 
 File counts shift constantly — don't treat the tree below as exhaustive.
