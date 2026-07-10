@@ -13,7 +13,7 @@
 
 ## Acceptance Criteria
 
-- [ ] React 与 Rust/Tauri/script owner、状态、事件、错误和日志边界分开。
-- [ ] install/update/repair/fast-path 使用真实方法和时序图。
-- [ ] manifest、下载、子进程、回滚和平台差异有源码证据。
-- [ ] typecheck、前端测试、`cargo test`/build 验证规则明确。
+- [x] React 与 Rust/Tauri/script owner、状态、事件、错误和日志边界分开。
+- [x] install/update/repair/fast-path 使用真实方法和时序图。
+- [x] manifest、下载、子进程、回滚和平台差异有源码证据。
+- [x] typecheck、前端测试、`cargo test`/build 验证规则明确。
