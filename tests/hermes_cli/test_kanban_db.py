@@ -3072,6 +3072,7 @@ class TestSharedBoardPaths:
         reviewer_home.mkdir(parents=True)
         workspace.mkdir()
         self._set_home(monkeypatch, tmp_path, default_home)
+        monkeypatch.setenv("HERMES_TUI", "1")
         monkeypatch.setattr(
             kb, "_resolve_hermes_argv",
             lambda: ["/opt/hermes/bin/hermes"],
@@ -3121,6 +3122,7 @@ class TestSharedBoardPaths:
             "/opt/hermes/bin/hermes",
             "-p",
             "reviewer",
+            "--cli",
             "--accept-hooks",
             "chat",
             "-q",
@@ -3135,6 +3137,7 @@ class TestSharedBoardPaths:
         assert env["HERMES_KANBAN_RUN_ID"] == "27"
         assert env["HERMES_KANBAN_CLAIM_LOCK"] == "claim-abc"
         assert env["HERMES_KANBAN_BOARD"] == "codex-smoke"
+        assert "HERMES_TUI" not in env
         assert env["HERMES_KANBAN_DB"] == str(
             default_home / "kanban" / "boards" / "codex-smoke" / "kanban.db"
         )

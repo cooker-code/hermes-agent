@@ -182,8 +182,10 @@ This validates the real service path without spending model quota.
 Hermes profile worker spawn contract:
 
 ```text
-hermes -p <profile> --accept-hooks [--toolsets ...] chat -q "work kanban task <task_id>"
+hermes -p <profile> --cli --accept-hooks [--toolsets ...] chat -q "work kanban task <task_id>"
 ```
+
+`--cli` 是 worker 的最高优先级无头运行约束；dispatcher 同时必须从子进程环境中移除 `HERMES_TUI`，避免用户配置或父进程环境把无 TTY worker 送入 Ink TUI 后静默退出。
 
 Required worker env:
 
@@ -230,8 +232,8 @@ reviewer/logs/agent.log:
 
 ### 6. Tests Required
 
-- Dispatcher contract test: assert Hermes command includes `-p <profile> chat -q ...`; external adapter command includes the rich Kanban prompt with board/task/profile/adapter and complete/block commands.
-- Env contract test: assert board DB/root, run id, claim lock, task id, profile, workspace, and `TERMINAL_CWD`.
+- Dispatcher contract test: assert Hermes command includes `-p <profile> --cli --accept-hooks ... chat -q ...`; external adapter command includes the rich Kanban prompt with board/task/profile/adapter and complete/block commands.
+- Env contract test: assert board DB/root, run id, claim lock, task id, profile, workspace, and `TERMINAL_CWD`，并断言子进程环境不存在 `HERMES_TUI`。
 - Runtime regression tests: keep `tests/run_agent/test_codex_app_server_integration.py` and `tests/agent/transports/test_codex_app_server_session.py` green.
 - Manual smoke: record task id, run id, Hermes session id, reviewer log lines, Codex session id, and JSONL `originator/cwd` metadata.
 
