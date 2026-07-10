@@ -3,8 +3,8 @@
 ## 检查顺序
 
 1. 读取源笔记、Trellis spec、现有 Kanban/Codex runtime 代码和测试。
-2. 确认现有测试是否已经覆盖 dispatcher 到 reviewer profile worker 的启动合同。
-3. 补充最小测试缺口，优先放在 `tests/hermes_cli/test_kanban_db.py` 或相邻 Kanban worker 测试。
+2. 确认现有测试是否已经覆盖 dispatcher 到 reviewer profile agent adapter 的启动合同。
+3. 补充最小测试缺口，优先放在 `tests/hermes_cli/test_kanban_db.py` 或相邻 Kanban agent adapter 测试。
 4. 运行相关测试：
    - `scripts/run_tests.sh tests/hermes_cli/test_kanban_db.py -q`
    - 如触及 runtime：`scripts/run_tests.sh tests/run_agent/test_codex_app_server_integration.py tests/agent/transports/test_codex_app_server_session.py -q`

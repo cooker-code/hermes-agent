@@ -137,8 +137,9 @@ python3 ./.trellis/scripts/get_context.py --mode phase --step <X.Y>  # detailed 
       matching phase's `[required · once]` walkthrough steps for sync
     - Run `trellis update` after editing to push the new bodies to
       downstream user projects (block-level managed replacement)
-    - Full runtime contract:
-      .trellis/spec/cli/backend/workflow-state-contract.md
+    - Runtime implementation: `.trellis/scripts/task.py`,
+      `.trellis/scripts/common/task_store.py`, and the target platform's
+      `inject-workflow-state` hook
 -->
 
 ## Phase Index
@@ -682,28 +683,27 @@ your per-turn prompt text
 
 Constraints:
 - STATUS charset: `[A-Za-z0-9_-]+` (underscores and hyphens allowed, e.g. `in-review`, `blocked-by-team`)
-- A lifecycle hook must write `task.json.status` to your custom value, otherwise the tag is never read
-- Lifecycle hooks live in `task.json.hooks.after_*` and bind to one of `after_create / after_start / after_finish / after_archive`
+- A lifecycle hook registered under `.trellis/config.yaml` must write `task.json.status` to your custom value, otherwise the tag is never read
+- Lifecycle hooks live under `.trellis/config.yaml` `hooks.after_*` and bind to one of `after_create / after_start / after_finish / after_archive`
 
 ### Adding a lifecycle hook
 
-Add a `hooks` field to your `task.json`:
+Add a project-level `hooks` block to `.trellis/config.yaml`:
 
-```json
-{
-  "hooks": {
-    "after_finish": [
-      "your-script-or-command-here"
-    ]
-  }
-}
+```yaml
+hooks:
+  after_finish:
+    - "your-script-or-command-here"
 ```
+
+`run_task_hooks()` reads these commands from `.trellis/config.yaml` and passes the current task file through the `TASK_JSON_PATH` environment variable. Hook failures emit a warning but do not block the lifecycle operation. For task-specific behavior, have the hook command inspect `TASK_JSON_PATH` or fields under `task.json.meta`; do not put hook commands in `task.json`.
 
 Supported events: `after_create / after_start / after_finish / after_archive`. Note that `after_finish` ≠ a status change (it only clears the active-task pointer); use `after_archive` for "task is done" notifications.
 
 ### Full contract
 
-For the workflow state machine's runtime contract, the locations of all status writers, pseudo-statuses (`no_task` / `stale_<source_type>`), the hook reachability matrix, and other deep details, see:
+For the current local runtime implementation, see:
 
-- `.trellis/spec/cli/backend/workflow-state-contract.md` — runtime contract + writer table + test invariants
-- `.trellis/scripts/inject-workflow-state.py` — actual parser (reads workflow.md only, no embedded text)
+- `.trellis/scripts/task.py` and `.trellis/scripts/common/task_store.py` — task status writers and lifecycle transitions
+- `.trellis/scripts/common/task_utils.py` and `.trellis/scripts/common/config.py` — lifecycle hook execution and `.trellis/config.yaml` loading
+- `.codex/hooks/inject-workflow-state.py` — Codex per-turn parser (reads the blocks in this file; no embedded workflow fallback)
