@@ -196,36 +196,36 @@
   color: var(--color-foreground);
 }
 
-/* ---- Lanes (per-profile sub-grouping inside Running) ---------------- */
+/* ---- Profile groups (sub-grouping inside Running) ------------------- */
 
-.hermes-kanban-lane {
+.hermes-kanban-profile-group {
   display: flex;
   flex-direction: column;
   gap: 0.35rem;
   padding: 0.25rem 0 0.35rem;
   border-top: 1px dashed color-mix(in srgb, var(--color-border) 70%, transparent);
 }
-.hermes-kanban-lane:first-child {
+.hermes-kanban-profile-group:first-child {
   border-top: 0;
   padding-top: 0;
 }
-.hermes-kanban-lane-head {
+.hermes-kanban-profile-group-head {
   display: flex;
   align-items: center;
   gap: 0.4rem;
   font-size: 0.65rem;
   /* Assignee/profile names are case-sensitive. Do not visually uppercase
-   * lane headers, otherwise a valid `analyst` profile appears as `ANALYST`
+   * profile group headers, otherwise a valid `analyst` profile appears as `ANALYST`
    * in the WebUI and users may copy the wrong casing back into edits. */
   letter-spacing: 0.02em;
   color: var(--color-muted-foreground);
   padding: 0 0.1rem;
 }
-.hermes-kanban-lane-name {
+.hermes-kanban-profile-group-name {
   font-weight: 600;
   font-family: var(--font-mono, ui-monospace, monospace);
 }
-.hermes-kanban-lane-count {
+.hermes-kanban-profile-group-count {
   margin-left: auto;
   font-variant-numeric: tabular-nums;
 }

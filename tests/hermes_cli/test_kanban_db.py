@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from hermes_cli import kanban_db as kb
+from hermes_cli import profiles as profiles_mod
 
 
 @pytest.fixture
@@ -36,6 +37,12 @@ def _init_git_repo(repo: Path) -> None:
     (repo / "README.md").write_text("hello\n", encoding="utf-8")
     subprocess.run(["git", "-C", str(repo), "add", "README.md"], check=True, capture_output=True, text=True)
     subprocess.run(["git", "-C", str(repo), "commit", "-m", "init"], check=True, capture_output=True, text=True)
+
+
+def _make_profile(home: Path, name: str) -> Path:
+    profile_dir = home / "profiles" / name
+    profile_dir.mkdir(parents=True, exist_ok=True)
+    return profile_dir
 
 
 # ---------------------------------------------------------------------------
@@ -1730,6 +1737,79 @@ def test_dispatch_promotes_ready_and_spawns(kanban_home, all_assignees_spawnable
         assert kb.get_task(conn, c).status == "running"
 
 
+def test_dispatch_profile_config_spawns_profile_and_records_route(
+    kanban_home, monkeypatch
+):
+    profile_dir = _make_profile(kanban_home, "backend")
+    profiles_mod.write_profile_agent_adapter_policy(
+        profile_dir,
+        agent_adapter_policy={"primary_agent_adapter": "hermes"},
+    )
+    fake_config = {
+        "kanban": {
+            "lanes": {
+                "backend": {
+                    "profile": "code-engineer",
+                    "worker": "hermes",
+                    "spawn_mode": "auto",
+                }
+            }
+        }
+    }
+    monkeypatch.setattr("hermes_cli.config.load_config_readonly", lambda: fake_config)
+    spawns = []
+
+    def fake_spawn(task, workspace, board=None):
+        spawns.append((task.id, task.assignee, workspace))
+        return 123
+
+    with kb.connect() as conn:
+        t = kb.create_task(conn, title="profile routed", assignee="backend")
+        res = kb.dispatch_once(conn, spawn_fn=fake_spawn)
+        task = kb.get_task(conn, t)
+        run = kb.list_runs(conn, t)[0]
+
+    assert res.spawned[0][0] == t
+    assert res.routes[0]["route"]["profile"] == "backend"
+    assert spawns[0][1] == "backend"
+    assert task.assignee == "backend"
+    assert run.profile == "backend"
+    assert run.worker == "hermes"
+    assert run.adapter == "hermes"
+    assert run.route_source == "profile_config"
+
+
+def test_dispatch_ignores_manual_lane_for_unknown_assignee(
+    kanban_home, monkeypatch
+):
+    _make_profile(kanban_home, "operator")
+    fake_config = {
+        "kanban": {
+            "lanes": {
+                "ops": {
+                    "profile": "operator",
+                    "worker": "codex",
+                    "spawn_mode": "manual",
+                }
+            }
+        }
+    }
+    monkeypatch.setattr("hermes_cli.config.load_config_readonly", lambda: fake_config)
+
+    with kb.connect() as conn:
+        t = kb.create_task(conn, title="manual work", assignee="ops")
+        res = kb.dispatch_once(conn, dry_run=False)
+        task = kb.get_task(conn, t)
+        runs = kb.list_runs(conn, t)
+
+    assert t in res.skipped_nonspawnable
+    assert res.routes[0]["route"]["worker"] is None
+    assert res.routes[0]["route"]["reason"] == "unknown profile ops"
+    assert task.status == "ready"
+    assert task.consecutive_failures == 0
+    assert runs == []
+
+
 def test_dispatch_spawn_failure_releases_claim(kanban_home, all_assignees_spawnable):
     def boom(task, workspace):
         raise RuntimeError("spawn failed")
@@ -3388,6 +3468,245 @@ def test_resolve_hermes_argv_honors_hermes_bin_path_override(monkeypatch, tmp_pa
     monkeypatch.setattr(shutil, "which", lambda name: None)
 
     assert kb._resolve_hermes_argv() == [str(shim)]
+
+
+def test_adapter_argv_template_supports_command_and_model_tuning_placeholders():
+    values = {
+        "command": "codex",
+        "context_window": "200000",
+        "reasoning_effort": "high",
+        "task_id": "t_1",
+        "profile": "frontend",
+        "assignee": "frontend",
+        "lane": "ui",
+        "workspace": "/tmp/ws",
+        "board": "default",
+        "prompt": "work kanban task t_1",
+    }
+
+    assert (
+        kb._format_adapter_argv_arg(
+            "{command}:--context={context_window}:--reasoning={reasoning_effort}",
+            values,
+        )
+        == "codex:--context=200000:--reasoning=high"
+    )
+    assert kb._format_adapter_argv_arg("{assignee}", values) == "frontend"
+
+
+@pytest.mark.parametrize(
+    ("adapter", "template_tail", "expected_tail"),
+    [
+        (
+            "codex",
+            ["exec", "--cd", "{workspace}", "--sandbox", "workspace-write", "{prompt}"],
+            ["exec", "--cd", "{workspace}", "--sandbox", "workspace-write", "{prompt}"],
+        ),
+        (
+            "pi",
+            ["--print", "--thinking", "{reasoning_effort}", "{prompt}"],
+            ["--print", "--thinking", "high", "{prompt}"],
+        ),
+    ],
+)
+def test_spawn_agent_adapter_launches_codex_and_pi_with_kanban_context(
+    kanban_home, tmp_path, monkeypatch, adapter, template_tail, expected_tail
+):
+    """Pin local external worker spawn without invoking real model CLIs."""
+    assert adapter in {"codex", "pi"}
+    assert adapter != "claude-code"
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    command = tmp_path / "bin" / adapter
+    command.parent.mkdir()
+    command.write_text("#!/bin/sh\n", encoding="utf-8")
+    command.chmod(0o755)
+    profile = f"{adapter}-worker"
+    profile_dir = _make_profile(kanban_home, profile)
+    profiles_mod.write_profile_agent_adapter_policy(
+        profile_dir,
+        agent_adapter_policy={"primary_agent_adapter": adapter},
+    )
+    fake_config = {
+        "kanban": {
+            "agent_adapters": {
+                adapter: {
+                    "enabled": True,
+                    "command": str(command),
+                    "argv_template": ["{command}", *template_tail],
+                    "context_window": 200000,
+                    "reasoning_effort": "high",
+                }
+            },
+        }
+    }
+    monkeypatch.setattr("hermes_cli.config.load_config_readonly", lambda: fake_config)
+
+    route = kb.kanban_workers.resolve_worker_route(profile, fake_config)
+    assert route.spawnable is True
+
+    captured = {}
+
+    class _FakePopen:
+        def __init__(self, cmd, **kwargs):
+            captured["cmd"] = cmd
+            captured["cwd"] = kwargs.get("cwd")
+            captured["env"] = kwargs.get("env", {})
+            captured["stdout"] = kwargs.get("stdout")
+            self.pid = 6161
+
+    monkeypatch.setattr("subprocess.Popen", _FakePopen)
+
+    task = kb.Task(
+        id=f"t_{adapter}_local",
+        title=f"verify {adapter} local spawn",
+        body=None,
+        assignee=profile,
+        status="ready",
+        priority=0,
+        created_by=None,
+        created_at=0,
+        started_at=None,
+        completed_at=None,
+        workspace_kind="dir",
+        workspace_path=str(workspace),
+        claim_lock="claim-local",
+        claim_expires=123,
+        tenant=None,
+        current_run_id=88,
+    )
+
+    try:
+        pid = kb._spawn_agent_adapter(
+            task,
+            str(workspace),
+            board="local-worker-smoke",
+            route=route,
+        )
+    finally:
+        stdout = captured.get("stdout")
+        if stdout is not None:
+            stdout.close()
+
+    prompt = captured["cmd"][-1]
+    assert pid == 6161
+    assert captured["cmd"] == [
+        str(command),
+        *[
+            prompt
+            if part == "{prompt}"
+            else str(workspace)
+            if part == "{workspace}"
+            else part
+            for part in expected_tail
+        ],
+    ]
+    assert "You are a Kanban agent." in prompt
+    assert "Board: local-worker-smoke" in prompt
+    assert f"Task: t_{adapter}_local" in prompt
+    assert f"Profile: {profile}" in prompt
+    assert f"Agent adapter: {adapter}" in prompt
+    assert f"Task title:\nverify {adapter} local spawn" in prompt
+    assert f"hermes kanban --board local-worker-smoke complete t_{adapter}_local --result" in prompt
+    assert f"hermes kanban --board local-worker-smoke block t_{adapter}_local --kind capability" in prompt
+    assert captured["cwd"] == str(workspace)
+
+    env = captured["env"]
+    assert env["HERMES_KANBAN_TASK"] == f"t_{adapter}_local"
+    assert env["HERMES_KANBAN_WORKSPACE"] == str(workspace)
+    assert env["HERMES_KANBAN_RUN_ID"] == "88"
+    assert env["HERMES_KANBAN_CLAIM_LOCK"] == "claim-local"
+    assert env["HERMES_KANBAN_BOARD"] == "local-worker-smoke"
+    assert env["HERMES_KANBAN_WORKER"] == adapter
+    assert env["HERMES_KANBAN_ADAPTER"] == adapter
+    assert env["HERMES_PROFILE"] == profile
+    assert env["HERMES_KANBAN_CONTEXT_WINDOW"] == "200000"
+    assert env["HERMES_KANBAN_REASONING_EFFORT"] == "high"
+    assert env["TERMINAL_CWD"] == str(workspace)
+    assert env["HERMES_KANBAN_DB"] == str(
+        kanban_home / "kanban" / "boards" / "local-worker-smoke" / "kanban.db"
+    )
+    assert env["HERMES_KANBAN_WORKSPACES_ROOT"] == str(
+        kanban_home / "kanban" / "boards" / "local-worker-smoke" / "workspaces"
+    )
+
+
+def test_complete_task_records_external_session_id_from_codex_session_file(
+    kanban_home, tmp_path
+):
+    profile_dir = _make_profile(kanban_home, "reviewer")
+    profiles_mod.write_profile_agent_adapter_policy(
+        profile_dir,
+        agent_adapter_policy={"primary_agent_adapter": "codex"},
+    )
+    session_id = "019f4684-be34-728b-895e-351237bcff30"
+    session_file = tmp_path / ".codex" / "sessions" / "2026" / "07" / "09" / f"{session_id}.jsonl"
+    session_file.parent.mkdir(parents=True)
+
+    route = kb.kanban_workers.WorkerRoute(
+        assignee="reviewer",
+        profile="reviewer",
+        worker="codex",
+        adapter="codex",
+        route_source="profile_config",
+        spawn_mode="auto",
+        spawnable=True,
+        availability=kb.kanban_workers.WorkerAvailability(True, "", "codex"),
+    )
+    with kb.connect() as conn:
+        t = kb.create_task(conn, title="external session", assignee="reviewer")
+        claimed = kb.claim_task(conn, t, route=route)
+        assert claimed is not None
+        session_file.write_text(
+            '{"type":"message","text":"working on ' + t + '"}\n',
+            encoding="utf-8",
+        )
+        assert kb.complete_task(conn, t, result="ok")
+        run = kb.list_runs(conn, t)[0]
+
+    assert run.external_run_id == session_id
+
+
+def test_cleanup_finished_run_process_sigterms_external_adapter(kanban_home, monkeypatch):
+    signals = []
+
+    def fake_alive(pid):
+        return not signals
+
+    def fake_signal(pid, sig):
+        signals.append((pid, sig))
+
+    monkeypatch.setattr(kb, "_pid_alive", fake_alive)
+    with kb.connect() as conn:
+        t = kb.create_task(conn, title="cleanup", assignee="operator")
+        cur = conn.execute(
+            """
+            INSERT INTO task_runs (
+                task_id, profile, worker, adapter, status, outcome,
+                worker_pid, started_at, ended_at
+            ) VALUES (?, 'operator', 'pi', 'pi', 'done', 'completed', ?, 1, 2)
+            """,
+            (t, 4321),
+        )
+        run_id = int(cur.lastrowid)
+        conn.commit()
+
+        info = kb._cleanup_finished_run_process(
+            conn,
+            t,
+            run_id,
+            signal_fn=fake_signal,
+        )
+        run = kb.get_run(conn, run_id)
+        events = kb.list_events(conn, t)
+
+    assert info["attempted"] is True
+    assert info["terminated"] is True
+    assert signals and signals[0][0] == 4321
+    assert run is not None
+    assert run.metadata and "process_cleanup" in run.metadata
+    assert any(e.kind == "worker_process_cleanup" for e in events)
 
 
 def test_resolve_hermes_argv_hermes_bin_bare_name_uses_path(monkeypatch, tmp_path):

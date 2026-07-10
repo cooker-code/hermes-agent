@@ -60,19 +60,115 @@ Kanban 使用 WAL + `BEGIN IMMEDIATE` + CAS 更新。
 
 - `task_id`
 - `worker_pid` / external id
-- profile / worker / adapter 信息（后续 worker adapter registry）
+- profile / worker / adapter 信息（后续 agent adapter registry）
 - started/ended/outcome
 - heartbeat 和错误事件
 
 Dashboard、diagnostics 和 CLI dry-run 应从同一生命周期数据解释状态，不各自猜测。
+
+## Scenario: Kanban agent adapter 部署验证
+
+### 1. Scope / Trigger
+
+- Trigger: 修改 `kanban_workers`、`dispatch_once()`、`_spawn_agent_adapter()`、`_default_spawn()`，或改变 `kanban.agent_adapters` / profile `kanban.agent_adapter` 运行契约。
+- 这类改动不能只看 pytest；如果本机有 launchd/systemd gateway，必须验证实际安装目录和重启后的 gateway 进程。
+- `claude-code`、`codex`、`pi` 等真实模型 CLI 可能消耗额度；部署 smoke 应优先使用临时 fake worker 验证 spawn/env/run-record 契约，另行用 `--version` 验证真实二进制可启动。
+
+### 2. Signatures
+
+- `hermes_cli.kanban_workers.agent_adapters(config) -> list[dict]`
+- `hermes_cli.kanban_workers.resolve_worker_route(assignee, config) -> WorkerRoute`
+- `hermes_cli.kanban_db.dispatch_once(conn, ..., board=None) -> DispatchResult`
+- `launchctl kickstart -k gui/<uid>/ai.hermes.gateway`
+- CLI smoke commands:
+  - `hermes kanban boards create <slug> --name <name>`
+  - `hermes kanban --board <slug> create ...`
+  - `hermes kanban --board <slug> complete ...`
+
+### 3. Contracts
+
+Deployment must confirm:
+
+```text
+runtime import path == /Users/blank/.hermes/hermes-agent/...
+gateway status PID changed after restart
+kanban dispatcher log says embedded in gateway
+task_runs.worker / task_runs.adapter match hermes|codex|pi
+```
+
+Temporary smoke env:
+
+```text
+HERMES_BIN=<fake-worker>                  # only during smoke, for hermes worker
+HERMES_WORKER_SMOKE_LOG=<log-path>        # only during smoke
+kanban.agent_adapters.codex.command=<fake-worker>
+kanban.agent_adapters.pi.command=<fake-worker>
+profiles/smoke-{hermes,codex,pi}/config.yaml -> kanban.agent_adapter.primary=...
+```
+
+Restore requirements:
+
+```text
+~/.hermes/config.yaml restored byte-for-byte from backup
+launchctl unsetenv HERMES_BIN
+launchctl unsetenv HERMES_WORKER_SMOKE_LOG
+smoke board deleted or archived
+gateway restarted again on restored config
+```
+
+### 4. Validation & Error Matrix
+
+- Import path resolves to the development checkout -> validation is not proving deployed runtime; rerun from the install root with `PYTHONPATH`/`PYTHONHOME` unset.
+- Smoke leaves `HERMES_BIN` set -> future Hermes workers may run the fake script; unset and restart gateway.
+- Smoke leaves temporary `smoke-*` lanes -> future tasks may route unexpectedly; restore config from backup.
+- Smoke leaves ready tasks on a live board -> gateway may spawn real workers; use a dedicated board and clean it up.
+- Real `codex` / `pi` command missing -> adapter availability must report unavailable before dispatch.
+
+### 5. Good/Base/Bad Cases
+
+- Good: deploy minimal runtime files to the actual install, restart gateway, let gateway spawn fake `hermes`/`codex`/`pi` workers, assert `task_runs` records each adapter, then restore config and restart again.
+- Base: pytest captures `Popen` argv/env and real commands pass `--version`.
+- Bad: calling `codex exec` / `pi --print` in a smoke test just to prove routing; that burns model quota and may mutate real work.
+- Bad: running `python -c import hermes_cli...` from the development checkout and assuming the installed gateway sees the same files.
+
+### 6. Tests Required
+
+- Unit: route matrix covers `hermes`, `codex`, `pi` and explicitly excludes `claude-code` when quota is unavailable.
+- Unit: `_spawn_agent_adapter()` expands `{command}`, `{workspace}`, `{prompt}`, `{context_window}`, `{reasoning_effort}` and injects Kanban env.
+- Deployment smoke: record gateway PID before/after restart, smoke board slug, task ids, `task_runs.worker/adapter/outcome`, config restore check, and final gateway status.
+
+### 7. Wrong vs Correct
+
+#### Wrong
+
+```text
+run pytest
+run codex --version
+declare deployed gateway verified
+```
+
+This does not prove the launchd-managed gateway imported the changed files or can spawn agent adapters.
+
+#### Correct
+
+```text
+copy changed runtime files into the actual install
+restart ai.hermes.gateway
+create temporary board + fake worker smoke
+wait for gateway dispatcher to spawn hermes/codex/pi
+assert task_runs worker/adapter/outcome
+restore config + unset launchd env + delete board + restart gateway
+```
+
+This validates the real service path without spending model quota.
 
 ## Scenario: Kanban 到 Codex app-server 链路验证
 
 ### 1. Scope / Trigger
 
 - Trigger: 调试或测试 `Kanban task -> profile worker -> Codex app-server session` 链路。
-- 这条链路只在 dispatcher route 解析为 `worker=hermes` 且目标 profile 配置 `model.openai_runtime=codex_app_server` 时成立。
-- 如果 route 解析为 `worker=codex`，测试的是外部 Codex worker adapter / `codex exec` 路径，不是 Hermes profile worker 内部的 Codex app-server runtime。
+- 这条链路只在 dispatcher route 解析为 `agent_adapter=hermes` 且目标 profile 配置 `model.openai_runtime=codex_app_server` 时成立。
+- 如果 route 解析为 `agent_adapter=codex`，测试的是外部 Codex agent adapter / `codex exec` 路径，不是 Hermes profile worker 内部的 Codex app-server runtime。
 
 ### 2. Signatures
 
@@ -130,11 +226,11 @@ reviewer/logs/agent.log:
 - Good: test captures command/env and separately verifies real app-server evidence with a known session file.
 - Base: dispatcher contract test uses stub `Popen`; no real model or Codex login required.
 - Bad: claiming app-server is verified after only seeing `task_runs.outcome=completed`.
-- Bad: creating a task assigned to a profile whose `primary_worker=codex` and then using that as evidence for Hermes profile worker app-server runtime.
+- Bad: creating a task assigned to a profile whose `primary_agent_adapter=codex` and then using that as evidence for Hermes profile worker app-server runtime.
 
 ### 6. Tests Required
 
-- Dispatcher contract test: assert command includes `-p <profile> chat -q "work kanban task <id>"`.
+- Dispatcher contract test: assert Hermes command includes `-p <profile> chat -q ...`; external adapter command includes the rich Kanban prompt with board/task/profile/adapter and complete/block commands.
 - Env contract test: assert board DB/root, run id, claim lock, task id, profile, workspace, and `TERMINAL_CWD`.
 - Runtime regression tests: keep `tests/run_agent/test_codex_app_server_integration.py` and `tests/agent/transports/test_codex_app_server_session.py` green.
 - Manual smoke: record task id, run id, Hermes session id, reviewer log lines, Codex session id, and JSONL `originator/cwd` metadata.
@@ -145,12 +241,12 @@ reviewer/logs/agent.log:
 
 ```text
 assignee=reviewer
-reviewer.worker_policy.primary_worker=codex
+reviewer/config.yaml kanban.agent_adapter.primary=codex
 => dispatch once
 => claim this verified reviewer profile Codex app-server runtime
 ```
 
-This verifies the external Codex worker adapter route, not the Hermes profile worker route.
+This verifies the external Codex agent adapter route, not the Hermes profile worker route.
 
 #### Correct
 

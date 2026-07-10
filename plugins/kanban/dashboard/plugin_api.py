@@ -50,6 +50,7 @@ from pydantic import BaseModel, Field
 
 from hermes_cli import kanban_db
 from hermes_cli import kanban_diagnostics as kd
+from hermes_cli import kanban_workers
 
 log = logging.getLogger(__name__)
 
@@ -64,6 +65,57 @@ def _model_field_was_set(model: BaseModel, field_name: str) -> bool:
     return field_name in fields_set
 
 
+def _normalize_agent_adapter_policy(raw: Any) -> dict[str, Any]:
+    data = raw if isinstance(raw, dict) else {}
+    primary = str(
+        data.get("primary_agent_adapter")
+        or data.get("primary_worker")
+        or "hermes"
+    ).strip() or "hermes"
+    preferred_raw = (
+        data.get("preferred_external_agent_adapters")
+        if "preferred_external_agent_adapters" in data
+        else data.get("preferred_external_workers")
+    )
+    if isinstance(preferred_raw, str):
+        preferred_iter = preferred_raw.split(",")
+    elif isinstance(preferred_raw, (list, tuple, set)):
+        preferred_iter = preferred_raw
+    else:
+        preferred_iter = []
+    preferred = [
+        str(item or "").strip()
+        for item in preferred_iter
+        if str(item or "").strip()
+    ]
+    usage = str(
+        data.get("external_agent_adapter_usage")
+        if "external_agent_adapter_usage" in data
+        else data.get("external_worker_usage") or ""
+    ).strip()
+    return {
+        "primary_agent_adapter": primary,
+        "preferred_external_agent_adapters": preferred,
+        "external_agent_adapter_usage": usage,
+    }
+
+
+def _legacy_worker_policy(policy: Any) -> dict[str, Any]:
+    normalized = _normalize_agent_adapter_policy(policy)
+    return {
+        "primary_worker": normalized["primary_agent_adapter"],
+        "preferred_external_workers": list(normalized["preferred_external_agent_adapters"]),
+        "external_worker_usage": normalized["external_agent_adapter_usage"],
+    }
+
+
+def _profile_agent_adapter_policy(profile: Any) -> dict[str, Any]:
+    policy = getattr(profile, "agent_adapter_policy", None)
+    if not isinstance(policy, dict):
+        policy = getattr(profile, "worker_policy", None)
+    return _normalize_agent_adapter_policy(policy)
+
+
 def _profile_policy_lookup() -> dict[str, dict[str, Any]]:
     """Return installed profile policy metadata keyed by profile name."""
     try:
@@ -74,18 +126,9 @@ def _profile_policy_lookup() -> dict[str, dict[str, Any]]:
         return {}
     lookup: dict[str, dict[str, Any]] = {}
     for profile in profiles:
-        worker_policy = getattr(profile, "worker_policy", None)
-        if not isinstance(worker_policy, dict):
-            worker_policy = {}
+        policy = _profile_agent_adapter_policy(profile)
         lookup[profile.name] = {
-            "role_type": getattr(profile, "role_type", "business-profile") or "business-profile",
-            "worker_policy": {
-                "primary_worker": str(worker_policy.get("primary_worker") or "hermes"),
-                "preferred_external_workers": list(
-                    worker_policy.get("preferred_external_workers") or []
-                ),
-                "external_worker_usage": str(worker_policy.get("external_worker_usage") or ""),
-            },
+            "agent_adapter_policy": policy,
         }
     return lookup
 
@@ -193,6 +236,7 @@ def _task_dict(
     task: kanban_db.Task,
     *,
     latest_summary: Optional[str] = None,
+    route_config: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     d = asdict(task)
     # Add derived age metrics so the UI can colour stale cards without
@@ -206,6 +250,10 @@ def _task_dict(
     # ``task_runs.summary`` (the kanban-worker pattern) instead of
     # ``tasks.result``. ``None`` when no run has produced a summary yet.
     d["latest_summary"] = latest_summary
+    d["route"] = kanban_workers.resolve_worker_route(
+        task.assignee,
+        route_config,
+    ).to_dict()
     # Keep body short on list endpoints; full body comes from /tasks/:id.
     return d
 
@@ -248,10 +296,16 @@ def _attachment_dict(a: kanban_db.Attachment) -> dict[str, Any]:
 
 def _run_dict(r: kanban_db.Run) -> dict[str, Any]:
     """Serialise a Run for the drawer's Run history section."""
+    worker = r.worker or (r.profile if r.profile else "unknown")
+    adapter = r.adapter or ("hermes" if worker != "unknown" else None)
     return {
         "id": r.id,
         "task_id": r.task_id,
         "profile": r.profile,
+        "worker": worker,
+        "adapter": adapter,
+        "external_run_id": r.external_run_id,
+        "route_source": r.route_source,
         "step_key": r.step_key,
         "status": r.status,
         "claim_lock": r.claim_lock,
@@ -492,13 +546,19 @@ def get_board(
         # for boards with hundreds of tasks). Truncated to a card-size
         # preview here — the full text is available via /tasks/:id.
         summary_map = kanban_db.latest_summaries(conn, [t.id for t in tasks])
+        try:
+            from hermes_cli.config import load_config_readonly
+
+            route_config = load_config_readonly()
+        except Exception:
+            route_config = {}
 
         for t in tasks:
             full = summary_map.get(t.id)
             preview = (
                 full[:_CARD_SUMMARY_PREVIEW_CHARS] if full else None
             )
-            d = _task_dict(t, latest_summary=preview)
+            d = _task_dict(t, latest_summary=preview, route_config=route_config)
             d["link_counts"] = link_counts.get(t.id, {"parents": 0, "children": 0})
             d["comment_count"] = comment_counts.get(t.id, 0)
             d["progress"] = progress.get(t.id)  # None when the task has no children
@@ -537,6 +597,7 @@ def get_board(
             ],
             "tenants": tenants,
             "assignees": assignees,
+            "workers": sorted(kanban_workers.adapter_catalog().keys()),
             "profile_policies": _profile_policy_lookup(),
             "latest_event_id": int(latest_event_id),
             "now": int(time.time()),
@@ -580,7 +641,13 @@ def get_task(
         # operators can read the complete worker handoff without making
         # a second round-trip. Cards on /board carry a 200-char preview.
         full_summary = kanban_db.latest_summary(conn, task_id)
-        task_d = _task_dict(task, latest_summary=full_summary)
+        try:
+            from hermes_cli.config import load_config_readonly
+
+            route_config = load_config_readonly()
+        except Exception:
+            route_config = {}
+        task_d = _task_dict(task, latest_summary=full_summary, route_config=route_config)
         # Attach diagnostics so the drawer's Diagnostics section can
         # render recovery actions without a second round-trip.
         diags = _compute_task_diagnostics(conn, task_ids=[task_id])
@@ -618,7 +685,7 @@ class CreateTaskBody(BaseModel):
     assignee: Optional[str] = None
     tenant: Optional[str] = None
     priority: int = 0
-    workspace_kind: str = "scratch"
+    workspace_kind: Optional[str] = None
     workspace_path: Optional[str] = None
     parents: list[str] = Field(default_factory=list)
     triage: bool = False
@@ -634,14 +701,17 @@ def create_task(payload: CreateTaskBody, board: Optional[str] = Query(None)):
     board = _resolve_board(board)
     conn = _conn(board=board)
     try:
+        workspace_kind = payload.workspace_kind
+        workspace_path = payload.workspace_path
+        workspace_kind = workspace_kind or "scratch"
         task_id = kanban_db.create_task(
             conn,
             title=payload.title,
             body=payload.body,
             assignee=payload.assignee,
             created_by="dashboard",
-            workspace_kind=payload.workspace_kind,
-            workspace_path=payload.workspace_path,
+            workspace_kind=workspace_kind,
+            workspace_path=workspace_path,
             tenant=payload.tenant,
             priority=payload.priority,
             parents=payload.parents,
@@ -2141,7 +2211,7 @@ _EVENT_POLL_SECONDS = 0.3
 
 class DescribeBody(BaseModel):
     description: Optional[str] = None  # explicit user-authored text
-    role_type: Optional[str] = None
+    agent_adapter_policy: Optional[dict[str, Any]] = None
     worker_policy: Optional[dict[str, Any]] = None
 
 
@@ -2172,12 +2242,7 @@ def list_profile_roster():
                 "provider": p.provider or "",
                 "description": p.description or "",
                 "description_auto": bool(p.description_auto),
-                "role_type": getattr(p, "role_type", "business-profile") or "business-profile",
-                "worker_policy": getattr(p, "worker_policy", None) or {
-                    "primary_worker": "hermes",
-                    "preferred_external_workers": [],
-                    "external_worker_usage": "",
-                },
+                "agent_adapter_policy": _profile_agent_adapter_policy(p),
                 "skill_count": int(p.skill_count or 0),
             }
             for p in profiles
@@ -2211,7 +2276,11 @@ def update_profile_description(profile_name: str, payload: DescribeBody):
             profile_dir,
             description=text,
             description_auto=False if description_set else None,
-            role_type=(payload.role_type if _model_field_was_set(payload, "role_type") else None),
+            agent_adapter_policy=(
+                payload.agent_adapter_policy
+                if _model_field_was_set(payload, "agent_adapter_policy")
+                else None
+            ),
             worker_policy=(
                 payload.worker_policy if _model_field_was_set(payload, "worker_policy") else None
             ),
@@ -2225,12 +2294,7 @@ def update_profile_description(profile_name: str, payload: DescribeBody):
         "ok": True,
         "profile": canon,
         "description": meta.get("description", ""),
-        "role_type": meta.get("role_type", "business-profile"),
-        "worker_policy": meta.get("worker_policy") or {
-            "primary_worker": "hermes",
-            "preferred_external_workers": [],
-            "external_worker_usage": "",
-        },
+        "agent_adapter_policy": meta.get("agent_adapter_policy") or _normalize_agent_adapter_policy({}),
     }
 
 
@@ -2313,6 +2377,118 @@ def decompose_task_endpoint(
 # Orchestration settings (kanban.orchestrator_profile / default_assignee /
 # auto_decompose) — surfaced to the dashboard's settings panel
 # ---------------------------------------------------------------------------
+
+
+class LaneRegistryBody(BaseModel):
+    lanes: dict[str, Any] = Field(default_factory=dict)
+
+
+class AgentAdapterRegistryBody(BaseModel):
+    agent_adapters: dict[str, Any] = Field(default_factory=dict)
+    worker_adapters: Optional[dict[str, Any]] = None
+
+
+def _adapter_payload(payload: AgentAdapterRegistryBody) -> dict[str, Any]:
+    if _model_field_was_set(payload, "agent_adapters"):
+        return payload.agent_adapters or {}
+    return payload.worker_adapters or {}
+
+
+@router.get("/agent-adapters")
+def get_agent_adapters():
+    try:
+        from hermes_cli.config import load_config
+
+        cfg = load_config() or {}
+    except Exception:
+        cfg = {}
+    return {"agent_adapters": kanban_workers.agent_adapters(cfg)}
+
+
+@router.put("/agent-adapters")
+def put_agent_adapters(payload: AgentAdapterRegistryBody):
+    try:
+        from hermes_cli.config import load_config, save_config
+
+        cfg = load_config() or {}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"failed to load config: {exc}")
+
+    try:
+        normalized = kanban_workers.validate_agent_adapter_config(_adapter_payload(payload))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    kanban_section = cfg.setdefault("kanban", {})
+    if not isinstance(kanban_section, dict):
+        kanban_section = {}
+        cfg["kanban"] = kanban_section
+    existing = kanban_section.get("agent_adapters")
+    if not isinstance(existing, dict):
+        existing = kanban_section.get("worker_adapters")
+    if not isinstance(existing, dict):
+        existing = {}
+    merged: dict[str, Any] = {str(key): dict(value) for key, value in existing.items() if isinstance(value, dict)}
+    for adapter_id, adapter_cfg in normalized.items():
+        current = dict(merged.get(adapter_id, {}))
+        for key in kanban_workers.AGENT_ADAPTER_CONFIG_KEYS:
+            current.pop(key, None)
+        current.update(adapter_cfg)
+        if current:
+            merged[adapter_id] = current
+        else:
+            merged.pop(adapter_id, None)
+    if merged:
+        kanban_section["agent_adapters"] = merged
+    else:
+        kanban_section.pop("agent_adapters", None)
+    kanban_section.pop("worker_adapters", None)
+    try:
+        save_config(cfg)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"failed to save config: {exc}")
+    return {"agent_adapters": kanban_workers.agent_adapters(cfg)}
+
+
+@router.get("/worker-adapters")
+def get_worker_adapters_compat():
+    data = get_agent_adapters()
+    return {
+        "agent_adapters": data["agent_adapters"],
+        "worker_adapters": data["agent_adapters"],
+    }
+
+
+@router.put("/worker-adapters")
+def put_worker_adapters_compat(payload: AgentAdapterRegistryBody):
+    data = put_agent_adapters(payload)
+    return {
+        "agent_adapters": data["agent_adapters"],
+        "worker_adapters": data["agent_adapters"],
+    }
+
+
+@router.get("/lanes")
+def get_lanes():
+    raise HTTPException(
+        status_code=410,
+        detail=(
+            "Lane routing has been removed. Assign Kanban tasks directly to "
+            "Hermes profiles and configure kanban.agent_adapter in the profile config.yaml."
+        ),
+    )
+
+
+@router.put("/lanes")
+def put_lanes(payload: LaneRegistryBody):
+    raise HTTPException(
+        status_code=410,
+        detail=(
+            "Lane routing has been removed. Assign Kanban tasks directly to "
+            "Hermes profiles and configure kanban.agent_adapter in the profile config.yaml."
+        ),
+    )
+
 
 class OrchestrationSettingsBody(BaseModel):
     orchestrator_profile: Optional[str] = None

@@ -64,11 +64,10 @@ def _patch_list_profiles(names: list[str]):
         SimpleNamespace(
             name=n, is_default=(i == 0), description=f"desc for {n}",
             description_auto=False, model="m", provider="p", skill_count=1,
-            role_type="business-profile",
-            worker_policy={
-                "primary_worker": "hermes" if n == "orchestrator" else "codex",
-                "preferred_external_workers": [] if n == "orchestrator" else ["codex"],
-                "external_worker_usage": "" if n == "orchestrator" else "visible thread tasks",
+            agent_adapter_policy={
+                "primary_agent_adapter": "hermes" if n == "orchestrator" else "codex",
+                "preferred_external_agent_adapters": [] if n == "orchestrator" else ["codex"],
+                "external_agent_adapter_usage": "" if n == "orchestrator" else "visible thread tasks",
             },
         )
         for i, n in enumerate(names)
@@ -118,7 +117,7 @@ def test_decompose_with_fanout_creates_children(kanban_home):
     assert c1.assignee == "engineer"
 
 
-def test_decompose_prompt_includes_profile_worker_policy(kanban_home):
+def test_decompose_prompt_includes_profile_agent_adapter_policy(kanban_home):
     with kb.connect() as conn:
         tid = kb.create_task(conn, title="ship a feature", triage=True)
 
@@ -145,9 +144,9 @@ def test_decompose_prompt_includes_profile_worker_policy(kanban_home):
     messages = client.chat.completions.create.call_args.kwargs["messages"]
     prompt = "\n".join(str(m.get("content", "")) for m in messages)
     assert "engineer" in prompt
-    assert "role=business-profile" in prompt
-    assert "primary_worker=codex" in prompt
-    assert "preferred_external_workers=codex" in prompt
+    assert "role=business-profile" not in prompt
+    assert "primary_agent_adapter=codex" in prompt
+    assert "preferred_external_agent_adapters=codex" in prompt
 
 
 def test_decompose_fanout_false_assigns_default_when_unassigned(kanban_home):

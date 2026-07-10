@@ -79,16 +79,18 @@ import random
 import secrets
 import shutil
 import sqlite3
+import string
 import subprocess
 import sys
 import threading
 import logging
 import time
 from contextvars import ContextVar, Token
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
+from hermes_cli import kanban_workers
 from hermes_cli.sqlite_util import add_column_if_missing as _add_column_if_missing
 from toolsets import get_toolset_names
 
@@ -1015,6 +1017,10 @@ class Run:
     id: int
     task_id: str
     profile: Optional[str]
+    worker: Optional[str]
+    adapter: Optional[str]
+    external_run_id: Optional[str]
+    route_source: Optional[str]
     step_key: Optional[str]
     status: str
     claim_lock: Optional[str]
@@ -1039,6 +1045,14 @@ class Run:
             id=int(row["id"]),
             task_id=row["task_id"],
             profile=row["profile"],
+            worker=row["worker"] if "worker" in row.keys() else None,
+            adapter=row["adapter"] if "adapter" in row.keys() else None,
+            external_run_id=(
+                row["external_run_id"] if "external_run_id" in row.keys() else None
+            ),
+            route_source=(
+                row["route_source"] if "route_source" in row.keys() else None
+            ),
             step_key=row["step_key"],
             status=row["status"],
             claim_lock=row["claim_lock"],
@@ -1212,6 +1226,10 @@ CREATE TABLE IF NOT EXISTS task_runs (
     id                  INTEGER PRIMARY KEY AUTOINCREMENT,
     task_id             TEXT NOT NULL,
     profile             TEXT,
+    worker              TEXT,
+    adapter             TEXT,
+    external_run_id     TEXT,
+    route_source        TEXT,
     step_key            TEXT,
     status              TEXT NOT NULL,
     -- status: running | done | blocked | crashed | timed_out | failed | released
@@ -2038,6 +2056,17 @@ def _migrate_add_optional_columns(conn: sqlite3.Connection) -> None:
         "SELECT name FROM sqlite_master WHERE type='table' AND name='task_runs'"
     ).fetchone() is not None
     if runs_exist:
+        run_cols = {
+            row["name"] for row in conn.execute("PRAGMA table_info(task_runs)")
+        }
+        for col_name, col_spec in (
+            ("worker", "worker TEXT"),
+            ("adapter", "adapter TEXT"),
+            ("external_run_id", "external_run_id TEXT"),
+            ("route_source", "route_source TEXT"),
+        ):
+            if col_name not in run_cols:
+                _add_column_if_missing(conn, "task_runs", col_name, col_spec)
         with write_txn(conn):
             inflight = conn.execute(
                 "SELECT id, assignee, claim_lock, claim_expires, worker_pid, "
@@ -2050,11 +2079,12 @@ def _migrate_add_optional_columns(conn: sqlite3.Connection) -> None:
                 cur = conn.execute(
                     """
                     INSERT INTO task_runs (
-                        task_id, profile, status,
+                        task_id, profile, worker, adapter, route_source, status,
                         claim_lock, claim_expires, worker_pid,
                         max_runtime_seconds, last_heartbeat_at,
                         started_at
-                    ) VALUES (?, ?, 'running', ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, 'hermes', 'hermes', 'legacy_hermes_profile',
+                              'running', ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         row["id"], row["assignee"], row["claim_lock"],
@@ -3157,8 +3187,7 @@ def _end_run(
                metadata      = ?,
                ended_at      = ?,
                claim_lock    = NULL,
-               claim_expires = NULL,
-               worker_pid    = NULL
+               claim_expires = NULL
          WHERE id = ?
            AND ended_at IS NULL
         """,
@@ -3375,6 +3404,7 @@ def claim_task(
     *,
     ttl_seconds: Optional[int] = None,
     claimer: Optional[str] = None,
+    route: Optional[kanban_workers.WorkerRoute] = None,
 ) -> Optional[Task]:
     """Atomically transition ``ready -> running``.
 
@@ -3452,17 +3482,23 @@ def claim_task(
             "FROM tasks WHERE id = ?",
             (task_id,),
         ).fetchone()
+        run_route = route or kanban_workers.resolve_worker_route(
+            trow["assignee"] if trow else None,
+        )
         run_cur = conn.execute(
             """
             INSERT INTO task_runs (
-                task_id, profile, step_key, status,
+                task_id, profile, worker, adapter, route_source, step_key, status,
                 claim_lock, claim_expires, max_runtime_seconds,
                 started_at
-            ) VALUES (?, ?, ?, 'running', ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?)
             """,
             (
                 task_id,
-                trow["assignee"] if trow else None,
+                run_route.profile or (trow["assignee"] if trow else None),
+                run_route.worker,
+                run_route.adapter,
+                run_route.route_source,
                 trow["current_step_key"] if trow else None,
                 lock,
                 expires,
@@ -3477,7 +3513,12 @@ def claim_task(
         )
         _append_event(
             conn, task_id, "claimed",
-            {"lock": lock, "expires": expires, "run_id": run_id},
+            {
+                "lock": lock,
+                "expires": expires,
+                "run_id": run_id,
+                "route": run_route.to_dict(),
+            },
             run_id=run_id,
         )
         claimed = get_task(conn, task_id)
@@ -3497,6 +3538,7 @@ def claim_review_task(
     *,
     ttl_seconds: Optional[int] = None,
     claimer: Optional[str] = None,
+    route: Optional[kanban_workers.WorkerRoute] = None,
 ) -> Optional[Task]:
     """Atomically transition ``review -> running``.
 
@@ -3534,17 +3576,23 @@ def claim_review_task(
             "FROM tasks WHERE id = ?",
             (task_id,),
         ).fetchone()
+        run_route = route or kanban_workers.resolve_worker_route(
+            trow["assignee"] if trow else None,
+        )
         run_cur = conn.execute(
             """
             INSERT INTO task_runs (
-                task_id, profile, step_key, status,
+                task_id, profile, worker, adapter, route_source, step_key, status,
                 claim_lock, claim_expires, max_runtime_seconds,
                 started_at
-            ) VALUES (?, ?, ?, 'running', ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?)
             """,
             (
                 task_id,
-                trow["assignee"] if trow else None,
+                run_route.profile or (trow["assignee"] if trow else None),
+                run_route.worker,
+                run_route.adapter,
+                run_route.route_source,
                 trow["current_step_key"] if trow else None,
                 lock,
                 expires,
@@ -3560,7 +3608,7 @@ def claim_review_task(
         _append_event(
             conn, task_id, "claimed",
             {"lock": lock, "expires": expires, "run_id": run_id,
-             "source_status": "review"},
+             "source_status": "review", "route": run_route.to_dict()},
             run_id=run_id,
         )
         return get_task(conn, task_id)
@@ -4128,6 +4176,8 @@ def complete_task(
             completed_payload,
             run_id=run_id,
         )
+    _record_finished_run_external_session(conn, task_id, run_id)
+    _cleanup_finished_run_process(conn, task_id, run_id)
     # Prose-scan the summary + result for t_<hex> references that do
     # not resolve. Advisory — does not block the completion. Runs in
     # its own txn so the completion itself is already durable by the
@@ -4742,6 +4792,8 @@ def block_task(
                 run_id=run_id,
             )
         _blocked_task = get_task(conn, task_id)
+    _record_finished_run_external_session(conn, task_id, run_id)
+    _cleanup_finished_run_process(conn, task_id, run_id)
     _fire_kanban_lifecycle_hook(
         "kanban_task_blocked",
         task_id,
@@ -5744,6 +5796,9 @@ class DispatchResult:
     DB writes this tick — the lock holder is making progress on the same
     board. This is the steady-state signal that a single-writer guard is
     actively preventing two dispatchers from racing on ``kanban.db``."""
+    routes: list[dict] = field(default_factory=list)
+    """Per-candidate route decisions used by dry-run, dashboard preview, and
+    diagnostics. Each entry includes task_id, status, and the resolved route."""
 
 
 # Bounded registry of recently-reaped worker child exits, populated by the
@@ -5910,6 +5965,246 @@ def _pid_alive(pid: Optional[int]) -> bool:
             # If the secondary probe fails, keep the kill(0) answer.
             pass
     return True
+
+
+_EXTERNAL_SESSION_PATTERNS = {
+    "codex": ".codex/sessions/**/*.jsonl",
+    "pi": ".pi/agent/sessions/**/*.jsonl",
+}
+
+
+def _session_id_from_path(path: Path) -> str:
+    stem = path.stem
+    match = re.search(
+        r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}",
+        stem,
+    )
+    return match.group(0) if match else stem
+
+
+def _sample_text_for_session_match(path: Path, *, max_bytes: int = 2_000_000) -> str:
+    try:
+        size = path.stat().st_size
+        with open(path, "rb") as f:
+            if size <= max_bytes:
+                data = f.read()
+            else:
+                head = f.read(max_bytes // 2)
+                f.seek(max(0, size - (max_bytes // 2)))
+                tail = f.read(max_bytes // 2)
+                data = head + b"\n" + tail
+        return data.decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def _find_external_session_id(
+    adapter: Optional[str],
+    task_id: str,
+    *,
+    started_at: Optional[int] = None,
+    home: Optional[Path] = None,
+) -> Optional[str]:
+    """Best-effort lookup of an external agent session file for a task."""
+    adapter_key = str(adapter or "").strip()
+    pattern = _EXTERNAL_SESSION_PATTERNS.get(adapter_key)
+    if not pattern:
+        return None
+    root = home or Path.home()
+    candidates: list[Path] = []
+    try:
+        candidates = [p for p in root.glob(pattern) if p.is_file()]
+    except OSError:
+        return None
+    cutoff = int(started_at or 0) - 60
+    recent: list[Path] = []
+    for path in candidates:
+        try:
+            if cutoff and path.stat().st_mtime < cutoff:
+                continue
+        except OSError:
+            continue
+        recent.append(path)
+    recent.sort(key=lambda p: p.stat().st_mtime if p.exists() else 0, reverse=True)
+    for path in recent[:30]:
+        if task_id in _sample_text_for_session_match(path):
+            return _session_id_from_path(path)
+    return None
+
+
+def _metadata_with_update(raw: Optional[str], key: str, value: dict[str, Any]) -> str:
+    try:
+        data = json.loads(raw) if raw else {}
+    except Exception:
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    data[key] = value
+    return json.dumps(data, ensure_ascii=False)
+
+
+def _record_finished_run_external_session(
+    conn: sqlite3.Connection,
+    task_id: str,
+    run_id: Optional[int],
+) -> Optional[str]:
+    if run_id is None:
+        return None
+    row = conn.execute(
+        "SELECT adapter, started_at, external_run_id FROM task_runs WHERE id = ?",
+        (int(run_id),),
+    ).fetchone()
+    if not row or row["external_run_id"]:
+        return row["external_run_id"] if row else None
+    external_run_id = _find_external_session_id(
+        row["adapter"],
+        task_id,
+        started_at=row["started_at"],
+    )
+    if external_run_id:
+        with write_txn(conn):
+            conn.execute(
+                "UPDATE task_runs SET external_run_id = ? "
+                "WHERE id = ? AND external_run_id IS NULL",
+                (external_run_id, int(run_id)),
+            )
+            _append_event(
+                conn,
+                task_id,
+                "external_run_id_detected",
+                {"run_id": int(run_id), "external_run_id": external_run_id},
+                run_id=int(run_id),
+            )
+    return external_run_id
+
+
+def _cleanup_finished_run_process(
+    conn: sqlite3.Connection,
+    task_id: str,
+    run_id: Optional[int],
+    *,
+    signal_fn=None,
+) -> dict[str, Any]:
+    """Terminate a still-running external adapter process after terminal state."""
+    import signal
+
+    if run_id is None:
+        return {"run_id": None, "attempted": False, "reason": "no_run"}
+    row = conn.execute(
+        "SELECT worker_pid, adapter, metadata FROM task_runs WHERE id = ?",
+        (int(run_id),),
+    ).fetchone()
+    if not row:
+        return {"run_id": int(run_id), "attempted": False, "reason": "missing_run"}
+    try:
+        existing_metadata = json.loads(row["metadata"]) if row["metadata"] else {}
+    except Exception:
+        existing_metadata = {}
+    if isinstance(existing_metadata, dict) and existing_metadata.get("process_cleanup"):
+        return existing_metadata["process_cleanup"]
+    pid = int(row["worker_pid"]) if row["worker_pid"] else None
+    adapter = str(row["adapter"] or "")
+    info: dict[str, Any] = {
+        "run_id": int(run_id),
+        "adapter": adapter,
+        "worker_pid": pid,
+        "attempted": False,
+        "alive_before": False,
+        "terminated": False,
+    }
+    if not pid or pid <= 0:
+        info["reason"] = "no_worker_pid"
+        return info
+    elif pid == os.getpid():
+        info["reason"] = "current_process"
+        return info
+    elif adapter in {"", "hermes"}:
+        info["reason"] = "managed_by_hermes"
+        return info
+    else:
+        info["alive_before"] = _pid_alive(pid)
+        if not info["alive_before"]:
+            info["terminated"] = True
+            info["reason"] = "already_exited"
+        else:
+            kill = signal_fn if signal_fn is not None else (
+                os.kill if hasattr(os, "kill") else None
+            )
+            if kill is None:
+                info["reason"] = "signal_unavailable"
+            else:
+                info["attempted"] = True
+                try:
+                    kill(pid, signal.SIGTERM)
+                    for _ in range(5):
+                        if not _pid_alive(pid):
+                            break
+                        time.sleep(0.2)
+                    info["terminated"] = not _pid_alive(pid)
+                    if not info["terminated"]:
+                        info["reason"] = "still_alive_after_sigterm"
+                except ProcessLookupError:
+                    info["terminated"] = True
+                    info["reason"] = "already_exited"
+                except OSError as exc:
+                    info["reason"] = str(exc)
+    with write_txn(conn):
+        current = conn.execute(
+            "SELECT metadata FROM task_runs WHERE id = ?",
+            (int(run_id),),
+        ).fetchone()
+        conn.execute(
+            "UPDATE task_runs SET metadata = ? WHERE id = ?",
+            (
+                _metadata_with_update(
+                    current["metadata"] if current else None,
+                    "process_cleanup",
+                    info,
+                ),
+                int(run_id),
+            ),
+        )
+        _append_event(
+            conn,
+            task_id,
+            "worker_process_cleanup",
+            info,
+            run_id=int(run_id),
+        )
+    return info
+
+
+def cleanup_finished_worker_processes(
+    conn: sqlite3.Connection,
+    *,
+    limit: int = 50,
+    signal_fn=None,
+) -> int:
+    """Sweep recently-ended external adapter runs and clean up live PIDs."""
+    rows = conn.execute(
+        """
+        SELECT id, task_id
+          FROM task_runs
+         WHERE ended_at IS NOT NULL
+           AND worker_pid IS NOT NULL
+           AND adapter IS NOT NULL
+           AND adapter != 'hermes'
+         ORDER BY ended_at DESC, id DESC
+         LIMIT ?
+        """,
+        (int(limit),),
+    ).fetchall()
+    processed = 0
+    for row in rows:
+        info = _cleanup_finished_run_process(
+            conn,
+            row["task_id"],
+            int(row["id"]),
+            signal_fn=signal_fn,
+        )
+        if info.get("attempted") or info.get("reason") != "no_worker_pid":
+            processed += 1
+    return processed
 
 
 def _terminate_reclaimed_worker(
@@ -6893,13 +7188,8 @@ def has_spawnable_ready(conn: sqlite3.Connection) -> bool:
     ).fetchall()
     if not rows:
         return False
-    try:
-        from hermes_cli.profiles import profile_exists  # local import: avoids cycle
-    except Exception:
-        # Can't introspect — assume spawnable, preserve legacy behavior.
-        return True
     for row in rows:
-        if profile_exists(row["assignee"]):
+        if kanban_workers.resolve_worker_route(row["assignee"]).spawnable:
             return True
     return False
 
@@ -6919,12 +7209,8 @@ def has_spawnable_review(conn: sqlite3.Connection) -> bool:
     ).fetchall()
     if not rows:
         return False
-    try:
-        from hermes_cli.profiles import profile_exists  # local import: avoids cycle
-    except Exception:
-        return True
     for row in rows:
-        if profile_exists(row["assignee"]):
+        if kanban_workers.resolve_worker_route(row["assignee"]).spawnable:
             return True
     return False
 
@@ -7040,8 +7326,15 @@ def _dispatch_once_locked(
     # Reap zombie children from previously spawned workers. See
     # reap_worker_zombies() for the full rationale.
     reap_worker_zombies()
+    cleanup_finished_worker_processes(conn)
 
     result = DispatchResult()
+    try:
+        from hermes_cli.config import load_config_readonly
+
+        route_config = load_config_readonly()
+    except Exception:
+        route_config = {}
     result.reclaimed = release_stale_claims(conn)
     result.stale = detect_stale_running(
         conn, stale_timeout_seconds=stale_timeout_seconds,
@@ -7184,27 +7477,15 @@ def _dispatch_once_locked(
             else:
                 result.skipped_unassigned.append(row["id"])
                 continue
-        # Skip ready tasks whose assignee is not a real Hermes profile.
-        # `_default_spawn` invokes ``hermes -p <assignee>`` which fails
-        # with "Profile 'X' does not exist" when the assignee names a
-        # control-plane lane (e.g. an interactive Claude Code terminal
-        # like ``orion-cc`` / ``orion-research``) rather than a Hermes
-        # profile. Those task lanes are pulled by terminals via
-        # ``claim_task`` directly and should NEVER auto-spawn — the
-        # subprocess would crash on startup, get reaped as a zombie,
-        # the task would loop back to ``ready`` on next tick, and we'd
-        # burn CPU forever (#kanban-dispatcher-crash-loop 2026-05-05).
-        try:
-            from hermes_cli.profiles import profile_exists  # local import: avoids cycle
-        except Exception:
-            profile_exists = None  # type: ignore[assignment]
-        if profile_exists is not None and not profile_exists(row_assignee):
-            # Bucket separately from skipped_unassigned: the operator
-            # cannot fix this by assigning a profile (the assignee IS the
-            # intended owner — a terminal lane). Health telemetry uses
-            # this distinction to suppress spurious "stuck" warnings on
-            # multi-lane setups where the ready queue is steadily full
-            # of human-pulled work.
+        route = kanban_workers.resolve_worker_route(row_assignee, route_config)
+        result.routes.append(
+            {
+                "task_id": row["id"],
+                "status": "ready",
+                "route": route.to_dict(),
+            }
+        )
+        if not route.spawnable:
             result.skipped_nonspawnable.append(row["id"])
             continue
         # Per-profile concurrency cap (#21582): even if there's global
@@ -7214,10 +7495,11 @@ def _dispatch_once_locked(
         # while the global max_in_progress / max_spawn caps still allow
         # work on OTHER profiles.
         if _per_profile_cap is not None:
-            current = _per_profile_running.get(row_assignee, 0)
+            cap_key = route.profile or row_assignee
+            current = _per_profile_running.get(cap_key, 0)
             if current >= _per_profile_cap:
                 result.skipped_per_profile_capped.append(
-                    (row["id"], row_assignee, current)
+                    (row["id"], cap_key, current)
                 )
                 continue
         # Respawn guard: refuse to re-spawn when useful work is already
@@ -7247,12 +7529,13 @@ def _dispatch_once_locked(
             # check sees the would-be spawn on subsequent iterations.
             # Without this, dry_run reports every task as spawnable and
             # under-reports the capped subset (#21582).
-            if _per_profile_cap is not None and row_assignee:
-                _per_profile_running[row_assignee] = (
-                    _per_profile_running.get(row_assignee, 0) + 1
+            if _per_profile_cap is not None and (route.profile or row_assignee):
+                cap_key = route.profile or row_assignee
+                _per_profile_running[cap_key] = (
+                    _per_profile_running.get(cap_key, 0) + 1
                 )
             continue
-        claimed = claim_task(conn, row["id"], ttl_seconds=ttl_seconds)
+        claimed = claim_task(conn, row["id"], ttl_seconds=ttl_seconds, route=route)
         if claimed is None:
             continue
         try:
@@ -7274,7 +7557,12 @@ def _dispatch_once_locked(
         if claimed.workspace_kind == "worktree":
             set_branch_name(conn, claimed.id, resolved_branch_name or (claimed.branch_name or "").strip() or f"wt/{claimed.id}")
         _maybe_emit_scratch_tip(conn, claimed.id, claimed.workspace_kind)
-        _spawn = spawn_fn if spawn_fn is not None else _default_spawn
+        _spawn = spawn_fn if spawn_fn is not None else _spawn_agent_adapter
+        spawn_task = (
+            replace(claimed, assignee=route.profile)
+            if route.profile and route.profile != claimed.assignee
+            else claimed
+        )
         try:
             # Back-compat: older spawn_fn signatures accept only
             # (task, workspace). Test stubs in the suite rely on that.
@@ -7282,12 +7570,14 @@ def _dispatch_once_locked(
             import inspect
             try:
                 sig = inspect.signature(_spawn)
-                if "board" in sig.parameters:
-                    pid = _spawn(claimed, str(workspace), board=board)
+                if "route" in sig.parameters:
+                    pid = _spawn(spawn_task, str(workspace), board=board, route=route)
+                elif "board" in sig.parameters:
+                    pid = _spawn(spawn_task, str(workspace), board=board)
                 else:
-                    pid = _spawn(claimed, str(workspace))
+                    pid = _spawn(spawn_task, str(workspace))
             except (TypeError, ValueError):
-                pid = _spawn(claimed, str(workspace))
+                pid = _spawn(spawn_task, str(workspace))
             if pid:
                 _set_worker_pid(conn, claimed.id, int(pid))
             # NOTE: we intentionally do NOT reset consecutive_failures
@@ -7303,8 +7593,9 @@ def _dispatch_once_locked(
             # iterations in this same tick respect the per-profile cap
             # (#21582). Subsequent ticks re-query from the DB.
             if _per_profile_cap is not None and claimed.assignee:
-                _per_profile_running[claimed.assignee] = (
-                    _per_profile_running.get(claimed.assignee, 0) + 1
+                cap_key = route.profile or claimed.assignee
+                _per_profile_running[cap_key] = (
+                    _per_profile_running.get(cap_key, 0) + 1
                 )
         except Exception as exc:
             auto = _record_spawn_failure(
@@ -7334,17 +7625,21 @@ def _dispatch_once_locked(
         if not row["assignee"]:
             result.skipped_unassigned.append(row["id"])
             continue
-        try:
-            from hermes_cli.profiles import profile_exists
-        except Exception:
-            profile_exists = None  # type: ignore[assignment]
-        if profile_exists is not None and not profile_exists(row["assignee"]):
+        route = kanban_workers.resolve_worker_route(row["assignee"], route_config)
+        result.routes.append(
+            {
+                "task_id": row["id"],
+                "status": "review",
+                "route": route.to_dict(),
+            }
+        )
+        if not route.spawnable:
             result.skipped_nonspawnable.append(row["id"])
             continue
         if dry_run:
             result.spawned.append((row["id"], row["assignee"], ""))
             continue
-        claimed = claim_review_task(conn, row["id"], ttl_seconds=ttl_seconds)
+        claimed = claim_review_task(conn, row["id"], ttl_seconds=ttl_seconds, route=route)
         if claimed is None:
             continue
         try:
@@ -7372,17 +7667,24 @@ def _dispatch_once_locked(
         # prompt via KANBAN_GUIDANCE, so this is the only extra skill the
         # review agent needs.
         claimed.skills = ["sdlc-review"]
-        _spawn = spawn_fn if spawn_fn is not None else _default_spawn
+        spawn_task = (
+            replace(claimed, assignee=route.profile)
+            if route.profile and route.profile != claimed.assignee
+            else claimed
+        )
+        _spawn = spawn_fn if spawn_fn is not None else _spawn_agent_adapter
         try:
             import inspect
             try:
                 sig = inspect.signature(_spawn)
-                if "board" in sig.parameters:
-                    pid = _spawn(claimed, str(workspace), board=board)
+                if "route" in sig.parameters:
+                    pid = _spawn(spawn_task, str(workspace), board=board, route=route)
+                elif "board" in sig.parameters:
+                    pid = _spawn(spawn_task, str(workspace), board=board)
                 else:
-                    pid = _spawn(claimed, str(workspace))
+                    pid = _spawn(spawn_task, str(workspace))
             except (TypeError, ValueError):
-                pid = _spawn(claimed, str(workspace))
+                pid = _spawn(spawn_task, str(workspace))
             if pid:
                 _set_worker_pid(conn, claimed.id, int(pid))
             result.spawned.append((claimed.id, claimed.assignee or "", str(workspace)))
@@ -7830,6 +8132,178 @@ def _default_spawn(
     # reference goes out of scope and is GC'd, but the OS-level FD stays
     # open in the child until the child exits.
     return proc.pid
+
+
+_ADAPTER_TEMPLATE_FIELDS = {
+    "command",
+    "context_window",
+    "reasoning_effort",
+    "task_id",
+    "profile",
+    "assignee",
+    "lane",
+    "workspace",
+    "board",
+    "prompt",
+}
+
+
+def _format_adapter_argv_arg(raw: Any, values: dict[str, str]) -> str:
+    text = str(raw)
+    for _, field_name, _, _ in string.Formatter().parse(text):
+        if field_name and field_name not in _ADAPTER_TEMPLATE_FIELDS:
+            raise ValueError(f"unsupported adapter argv_template placeholder {{{field_name}}}")
+    return text.format(**values)
+
+
+def _format_agent_adapter_prompt(
+    task: Task,
+    *,
+    board: str,
+    profile: str,
+    adapter: str,
+    workspace: str,
+) -> str:
+    body = (task.body or "").strip()
+    if not body:
+        body = "(empty)"
+    title = (task.title or "").strip() or "(untitled)"
+    return "\n".join(
+        [
+            "You are a Kanban agent.",
+            f"Board: {board}",
+            f"Task: {task.id}",
+            f"Profile: {profile}",
+            f"Agent adapter: {adapter}",
+            f"Workspace: {workspace}",
+            "",
+            "Task title:",
+            title,
+            "",
+            "Task body:",
+            body,
+            "",
+            "When complete, run:",
+            f'hermes kanban --board {board} complete {task.id} --result "<summary>"',
+            "",
+            "If blocked, run:",
+            f'hermes kanban --board {board} block {task.id} --kind capability "<reason>"',
+            "",
+            "After marking the task complete or blocked, exit the agent process.",
+        ]
+    )
+
+
+def _spawn_agent_adapter(
+    task: Task,
+    workspace: str,
+    *,
+    board: Optional[str] = None,
+    route: Optional[kanban_workers.WorkerRoute] = None,
+) -> Optional[int]:
+    """Spawn the agent adapter selected by a resolved route."""
+    if route is None or route.adapter == "hermes":
+        return _default_spawn(task, workspace, board=board)
+    spec = kanban_workers.adapter_catalog().get(route.adapter or "")
+    if spec is None:
+        raise RuntimeError(f"unknown agent adapter {route.adapter}")
+    if spec.kind != "local_process":
+        raise RuntimeError(route.reason or f"agent adapter {route.adapter} cannot auto-spawn")
+    try:
+        from hermes_cli.config import load_config_readonly
+
+        cfg = load_config_readonly()
+    except Exception:
+        cfg = {}
+    adapter_cfg = kanban_workers.adapter_config(route.adapter, cfg)
+    template = adapter_cfg.get("argv_template")
+    if not isinstance(template, list) or not template:
+        raise RuntimeError(f"agent adapter {route.adapter} requires argv_template")
+    availability = kanban_workers.adapter_availability(route.adapter, cfg)
+    if not availability.available:
+        raise RuntimeError(availability.reason)
+    resolved_board = _normalize_board_slug(board) or get_current_board()
+    profile_name = route.profile or task.assignee or ""
+    prompt = _format_agent_adapter_prompt(
+        task,
+        board=resolved_board,
+        profile=profile_name,
+        adapter=route.adapter or "",
+        workspace=workspace,
+    )
+    values = {
+        "command": str(adapter_cfg.get("command") or spec.command or ""),
+        "context_window": str(adapter_cfg.get("context_window") or ""),
+        "reasoning_effort": str(adapter_cfg.get("reasoning_effort") or ""),
+        "task_id": task.id,
+        "profile": profile_name,
+        "assignee": route.assignee or task.assignee or profile_name,
+        "lane": route.assignee,
+        "workspace": workspace,
+        "board": resolved_board,
+        "prompt": prompt,
+    }
+    cmd = [_format_adapter_argv_arg(part, values) for part in template]
+    if not cmd:
+        raise RuntimeError(f"agent adapter {route.adapter} has empty argv_template")
+
+    env = dict(os.environ)
+    env["HERMES_KANBAN_TASK"] = task.id
+    env["HERMES_KANBAN_WORKSPACE"] = workspace
+    env["HERMES_KANBAN_DB"] = str(kanban_db_path(board=board))
+    env["HERMES_KANBAN_WORKSPACES_ROOT"] = str(workspaces_root(board=board))
+    env["HERMES_KANBAN_BOARD"] = resolved_board
+    env["HERMES_PROFILE"] = route.profile or task.assignee or ""
+    env["HERMES_KANBAN_WORKER"] = route.worker or ""
+    env["HERMES_KANBAN_ADAPTER"] = route.adapter or ""
+    if values["context_window"]:
+        env["HERMES_KANBAN_CONTEXT_WINDOW"] = values["context_window"]
+    if values["reasoning_effort"]:
+        env["HERMES_KANBAN_REASONING_EFFORT"] = values["reasoning_effort"]
+    if task.current_run_id is not None:
+        env["HERMES_KANBAN_RUN_ID"] = str(task.current_run_id)
+    if task.claim_lock:
+        env["HERMES_KANBAN_CLAIM_LOCK"] = task.claim_lock
+    if task.tenant:
+        env["HERMES_TENANT"] = task.tenant
+    if task.branch_name:
+        env["HERMES_KANBAN_BRANCH"] = task.branch_name
+    if workspace and os.path.isabs(workspace) and os.path.isdir(workspace):
+        env["TERMINAL_CWD"] = workspace
+
+    configured_env = adapter_cfg.get("env")
+    if isinstance(configured_env, dict):
+        for key, value in configured_env.items():
+            key_s = str(key)
+            if key_s:
+                env[key_s] = str(value)
+
+    log_dir = worker_logs_dir(board=board)
+    log_dir.mkdir(parents=True, exist_ok=True)
+    log_path = log_dir / f"{task.id}.{route.adapter}.log"
+    rotate_bytes, backup_count = worker_log_rotation_config()
+    _rotate_worker_log(log_path, rotate_bytes, backup_count)
+    log_f = open(log_path, "ab")
+    try:
+        proc = subprocess.Popen(  # noqa: S603 -- argv comes from explicit config.yaml template.
+            cmd,
+            cwd=workspace if os.path.isdir(workspace) else None,
+            stdin=subprocess.DEVNULL,
+            stdout=log_f,
+            stderr=subprocess.STDOUT,
+            env=env,
+            start_new_session=True,
+            creationflags=subprocess.CREATE_NO_WINDOW if _IS_WINDOWS else 0,
+        )
+    except FileNotFoundError:
+        log_f.close()
+        raise RuntimeError(f"agent adapter {route.adapter} command not found")
+    # Match _default_spawn(): parent reference is released after return while
+    # the child keeps its inherited log fd for streaming output.
+    return proc.pid
+
+
+_spawn_worker_adapter = _spawn_agent_adapter
 
 
 # ---------------------------------------------------------------------------
