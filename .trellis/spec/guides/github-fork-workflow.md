@@ -6,7 +6,7 @@
 flowchart LR
     U["upstream/main<br/>官方只读基线"] --> M["origin/main<br/>官方镜像"]
     M --> D["origin/develop<br/>二开集成"]
-    I["个人 Issue + Trellis task"] --> F["feature/*"]
+    I["个人 Issue<br/>Trellis 默认关闭"] --> F["feature/*"]
     D --> F
     F -->|"实验 + 测试 + Spec + CI"| P["个人 PR → develop"]
 ```
@@ -15,7 +15,7 @@ flowchart LR
 
 - [ ] 已基于最新 `upstream/main` 复现或确认需求。
 - [ ] 已搜索官方 Issue、PR、commit，并分类为已实现、重复、官方缺陷、官方能力缺口、二开专属或无法复现。
-- [ ] 已创建/关联个人 Issue 与 Trellis task。
+- [ ] 已创建/关联个人 Issue；只有用户明确要求时才创建/关联 Trellis task，且不主动询问。
 - [ ] 分支从最新 `develop` 创建，且只包含一个完整功能。
 
 ## 提交 PR 前

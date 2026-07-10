@@ -26,6 +26,23 @@ reviewing any change:
   high. Most new capability should arrive as a CLI command + skill, a
   service-gated tool, or a plugin — not as core surface.
 
+## 二开分支与 Trellis 使用规则（必须）
+
+- 所有个人二开代码、配置、测试、Spec、Hook 和文档最终都合入 `develop`；
+  `develop` 是个人仓库的二开集成分支。
+- 官方镜像分支不得承载任何二开提交。本仓库官方默认分支实际名为 `main`；
+  如果本地或托管环境使用 `master` 这一名称，适用完全相同的规则。该分支必须与
+  `upstream/main` 保持同一提交，不得把 feature 或 `develop` 合入其中。
+- 功能分支从最新 `develop` 创建，验证完成后只合回 `develop`。同步官方代码时，
+  先让官方镜像分支快进到 `upstream/main`，再通过干净分支或 worktree 把官方更新
+  合入 `develop`。
+- `origin` 是唯一允许写入的个人仓库 remote；`upstream` 只读，并保持 push URL 为
+  `no_push`。
+- Trellis task 采用显式启用：没有活动 task 且用户没有明确要求“使用 Trellis”或
+  “创建 Trellis task”时，直接完成工作，不创建 task，也不得询问是否创建。
+- 用户明确要求 Trellis，或当前会话已经绑定活动 task 时，才进入对应 Trellis
+  规划、实施和收尾流程。
+
 ## 架构改动说明门禁（必须）
 
 Hermes 涉及架构调整、跨模块调用、配置迁移、兼容层、UI 到后端链路、

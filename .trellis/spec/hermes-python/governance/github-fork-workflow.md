@@ -6,6 +6,7 @@
 
 - 官方代码持续可同步。
 - 所有写入只进入个人仓库。
+- 所有二开内容只集成到 `develop`，官方镜像 `main` 不承载二开提交。
 - 每个改动先判定 Issue，再形成单一完整功能 PR。
 - 本地实验、测试、Spec 和 CI 通过后才进入 PR。
 - 官方实现同类能力后，能够定位并淘汰二开补丁。
@@ -39,7 +40,7 @@
 flowchart LR
     U["upstream/main<br/>官方权威基线"] -->|只读 fetch| OM["origin/main<br/>官方干净镜像"]
     OM -->|初始化或 sync PR| OD["origin/develop<br/>个人默认分支"]
-    OD --> F["feature/*<br/>单一 Issue / Trellis task"]
+    OD --> F["feature/*<br/>单一 Issue / 可选 Trellis task"]
     F -->|个人仓库 PR + CI| OD
     U -.->|搜索 Issue / PR / commit| I["官方证据"]
     I --> PI["个人 Issue"]
@@ -50,13 +51,13 @@ flowchart LR
 |---|---|---|---|
 | `upstream` | `NousResearch/hermes-agent` | fetch、compare、Issue/PR/commit 检索 | push、创建官方 Issue/PR、修改官方设置 |
 | `origin` | `cooker-code/hermes-agent` | push feature、创建个人 Issue/PR、同步个人 main | 把二开提交直接写进 main |
-| `main` | 官方镜像 | 无 force fast-forward | 二开 commit、squash、rebase、force push |
-| `develop` | 二开集成 | 接收通过 CI 的个人 PR | 未验证的直接合入 |
+| `main` | 官方镜像；等同用户所称 `master` 基线 | 只允许无 force 快进到 `upstream/main` | 任何二开 commit、feature/develop merge、squash、rebase、force push |
+| `develop` | 唯一二开集成分支 | 接收验证通过的功能分支、二开配置、Spec 和 Hook | 未验证的直接合入、反向合入 `main` |
 | `feature/*` | 单一完整功能 | 实现、实验、测试、Spec | 混合多个无关需求 |
 
 ### 为什么采用双基线
 
-`main` 保持官方镜像，可直接回答“官方现在是什么”；`develop` 保留个人二开，可直接回答“个人版本增加了什么”。
+`main` 保持官方镜像，可直接回答“官方现在是什么”；`develop` 保留全部个人二开，可直接回答“个人版本增加了什么”。本仓库官方默认分支名是 `main`；其他环境若称为 `master`，也必须执行同一镜像契约。
 
 如果把二开提交直接放进 `main`：
 
@@ -208,7 +209,9 @@ flowchart TD
     C -->|二开专属需求| E
     C -->|无法复现| F["记录证据，不创建功能 PR"]
     E --> G["创建/更新个人 Issue"]
-    G --> H["关联 Trellis task"]
+    G --> H{"用户是否明确要求 Trellis"}
+    H -->|是| T["创建或关联 Trellis task"]
+    H -->|否| N["trellis: none，直接进入功能分支"]
 ```
 
 | 分类 | 含义 | 后续 |
@@ -242,7 +245,7 @@ env -u GITHUB_TOKEN gh pr list \
 - upstream main SHA 和复现结果。
 - 官方 Issue/PR/commit 检索结果。
 - 用户目标、非目标、验收标准。
-- Trellis task。
+- Trellis 使用状态：默认 `none`；只有用户明确要求时记录 task 路径。
 - 目标分支。
 - 风险、回滚和官方替代条件。
 
@@ -253,7 +256,7 @@ sequenceDiagram
     autonumber
     actor Dev as 二开开发者
     participant Issue as 个人 Issue
-    participant Task as Trellis task
+    participant Task as Trellis task（显式启用时）
     participant Branch as feature/*
     participant Local as 本地实验/测试
     participant Spec as Trellis Spec
@@ -261,8 +264,12 @@ sequenceDiagram
     participant PR as PR → develop
 
     Dev->>Issue: 确认分类、基线和验收
-    Issue->>Task: 建立可验证任务
-    Task->>Branch: 从最新 develop 创建
+    alt 用户明确要求 Trellis
+        Issue->>Task: 建立可验证任务
+        Task->>Branch: 从最新 develop 创建
+    else 默认不使用 Trellis
+        Issue->>Branch: 从最新 develop 创建
+    end
     Branch->>Local: 实现并运行真实实验
     Local-->>Branch: 功能可用、回归通过
     Branch->>Spec: 更新设计、链路和图表
@@ -372,7 +379,7 @@ git merge --no-ff upstream/main
 | Case | 输入状态 | 预期行为 |
 |---|---|---|
 | Good：首次初始化 | personal main 纯 behind，`develop` 不存在，身份为 `cooker-code` | 无 force 同步 main；在同 SHA 创建 develop；启用 Issues；验证后继续 |
-| Good：日常功能 | upstream 判定、个人 Issue、Trellis、实验、测试和 Spec 全部完成 | 从 `develop` 创建单功能分支，只向个人 Fork 创建 PR |
+| Good：日常功能 | upstream 判定、个人 Issue、实验、测试和 Spec 全部完成；Trellis 仅在显式要求时存在 | 从 `develop` 创建单功能分支，只向个人 Fork 创建 PR |
 | Base：无 Spec 影响 | 纯机械变更，不改变架构、契约、配置、存储、生命周期或数据流 | PR 写 `spec-impact: none` 和可复核理由，不制造空洞 Spec diff |
 | Base：官方已有记录 | 官方已有同类 Issue/PR，但仍需个人补丁 | 个人 Issue 引用官方记录；未经授权不向官方写入 |
 | Bad：个人 main 有 ahead commit | Fork main 不是官方纯镜像 | 停止 sync，禁止 `--force`，先审计并迁出二开提交 |
@@ -405,7 +412,7 @@ env -u GITHUB_TOKEN gh issue list --repo cooker-code/hermes-agent
 - 三个 baseline ref 的 SHA 必须逐字一致，不能只比较 commit 日期。
 - `git push --dry-run upstream ...` 必须因 `no_push` 非零退出。
 - `gh repo view` 必须同时断言 parent、default branch 和 Issues 状态。
-- `gh issue view` 必须断言仓库、分类、upstream SHA、Trellis task 和验收标准。
+- `gh issue view` 必须断言仓库、分类、upstream SHA、Trellis 使用状态和验收标准；启用时再断言 task 路径。
 - Spec Markdown 必须无占位、无断链；每个 Mermaid 代码块必须通过项目锁定版本的 `mermaid.parse()`。
 - remote-only 操作前后必须比较 branch、HEAD、porcelain 路径清单或其 hash。
 
