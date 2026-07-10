@@ -32,6 +32,8 @@
 
 ## Confirmed Decisions
 
+- Spec 的主要阅读入口按功能模块组织，而不是要求读者先理解 package 或前后端技术目录。每个功能模块内部再区分前端、后端、接入层、共享协议和验证。
+- 九个功能子任务固定为：全局入口、Agent Core、Kanban、Gateway、Desktop、Bootstrap Installer、TUI、Web Dashboard、Website。Shared transport 与 Spec governance 作为跨模块工程契约并入全局任务和相关功能验收。
 - 首轮采用“核心深描、扩展目录级覆盖”：核心运行时、一方 UI、共享协议和 Website 深度说明；providers、platforms、plugins、skills 说明扩展架构、注册协议、目录边界、代表实现与查找入口，不逐个复制同构实现。
 - 图表是首选理解媒介。凡是模块关系、类/接口关系、调用顺序、状态迁移、数据所有权或进程边界能够通过图更快理解，都必须在对应 Spec 中配置 Mermaid 图，并配套源码证据和文字边界说明。
 - 采用“语义硬门禁”：每次代码变更必须完成 Spec impact 判断；影响架构、契约、配置、存储、生命周期、跨层数据流或技术栈的变更必须更新对应 Spec 和图表；纯机械或无设计影响变更可以声明 `spec-impact: none`，但必须写明理由。
@@ -41,7 +43,7 @@
 - 初始 `develop` 从最新官方 `main` 建立；当前 5 个二开提交继续保留在原功能分支，待单独完成 rebase、验证、Spec 同步和功能 PR 后再进入 `develop`，不整体污染新基线。
 - 启用个人 Fork 的 Issues，并把个人 Issue 作为二开需求和问题的 canonical 跟踪入口。
 - 非简单二开在创建 PR 前必须先基于最新 upstream 做复现与 Issue/PR 搜索：官方已有记录则在个人 Issue 中引用；官方没有记录则只创建个人 Issue；是否向官方新建 Issue 必须另行人工决定，不自动写官方仓库。
-- 二开交付链路固定为：`Issue → Trellis task → feature/* → 本地实验/测试 → Spec 与图表同步 → 个人仓库 PR → develop`。
+- 二开交付链路固定为：`Issue →（显式启用时使用 Trellis task）→ feature/* → 本地实验/测试 → Spec 与图表同步 → 个人仓库 PR → develop`。
 
 ## Requirements
 
@@ -97,7 +99,7 @@
 - PR 必须是功能完整的变更单元，包含需求边界、真实问题或动机、前后设计、实现、Spec/图表同步、验证证据、风险、兼容性和回滚说明。
 - 只有本地实验可用、针对性测试通过、必要回归通过、Spec 门禁通过、与目标 upstream 基线无未处理冲突时，才允许进入 PR 创建步骤。
 - PR 流程要保留官方 Issue/PR 引用和 upstream commit 基线，便于后续判断官方是否已实现同类能力以及是否可以删除二开补丁。
-- 个人 Issue 必须记录分类结论（upstream bug、upstream feature gap、二开专属需求、重复/已实现、无法复现）、复现基线、源码证据、关联 Trellis task、目标分支和验收标准。
+- 个人 Issue 必须记录分类结论（upstream bug、upstream feature gap、二开专属需求、重复/已实现、无法复现）、复现基线、源码证据、Trellis 使用状态、目标分支和验收标准。
 - 不自动向官方仓库创建 Issue、推送分支或创建 PR；任何官方写操作必须获得单独明确授权。
 
 ## Out of Scope
@@ -109,7 +111,7 @@
 
 ## Acceptance Criteria
 
-- [ ] `.trellis/spec/guides/index.md` 提供项目总览入口，并能导航到各 package/layer Spec。
+- [ ] `.trellis/spec/index.md` 提供给人的功能总入口，并能在两级内导航到九个功能模块；package/layer 只作为技术参考入口。
 - [ ] 后端、前端、共享层技术栈分别成章，技术选择与真实 manifest/import/启动入口一致。
 - [ ] 主要功能域均有职责、设计边界、实现入口、数据/控制流、扩展点与验证方式说明。
 - [ ] Mermaid 图表覆盖全局架构、关键模块/类关系和关键运行时序，并能在 Markdown 渲染器中解析。

@@ -1,24 +1,19 @@
-# 重构 Bootstrap Installer 前后端 Spec
+# 建立 Bootstrap Installer 前后端功能 Spec
 
 ## Goal
 
-分别说明 Bootstrap Installer 的 React WebView 与 Tauri/Rust 安装后端，覆盖安装、更新、修复、进程、日志和 fast path。
+按安装、更新、修复和已安装 fast path 说明 React WebView、Tauri command、Rust state、manifest stage、下载/脚本进程与 launcher。
 
-## Requirements
+## Deliverables
 
-- 保留 `bootstrap-installer/frontend`，新增 `bootstrap-installer/backend`。
-- 前端覆盖 route/store/event reducer；后端覆盖 Tauri command、Rust state、manifest stages、下载、脚本进程、update 与 launcher fast path。
-- 配置 React/Rust/script 组件图、事件/类型关系图、安装时序、更新时序和已安装 fast path 时序。
-- 补充 `cargo test`、Tauri build 与前端 typecheck 的真实验证规则。
+- `.trellis/spec/features/bootstrap-installer/index.md`
+- `.trellis/spec/features/bootstrap-installer/frontend.md`
+- `.trellis/spec/features/bootstrap-installer/backend.md`
+- `.trellis/spec/features/bootstrap-installer/flows.md`
 
 ## Acceptance Criteria
 
-- [ ] React 和 Rust 技术栈、owner、错误与日志边界清晰分开。
-- [ ] 三条用户路径均有真实方法调用时序和源码证据。
-- [ ] 原有遗漏的 Rust 测试与构建验证进入 Spec。
-
-## Notes
-
-- Keep `prd.md` focused on requirements, constraints, and acceptance criteria.
-- Lightweight tasks can remain PRD-only.
-- For complex tasks, add `design.md` for technical design and `implement.md` for execution planning before `task.py start`.
+- [ ] React 与 Rust/Tauri/script owner、状态、事件、错误和日志边界分开。
+- [ ] install/update/repair/fast-path 使用真实方法和时序图。
+- [ ] manifest、下载、子进程、回滚和平台差异有源码证据。
+- [ ] typecheck、前端测试、`cargo test`/build 验证规则明确。

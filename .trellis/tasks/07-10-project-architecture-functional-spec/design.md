@@ -4,7 +4,7 @@
 
 - 状态：规划评审前。
 - 父任务：`07-10-project-architecture-functional-spec`。
-- 实施模型：父任务负责需求、全局设计、子任务地图和最终集成；十个子任务拥有独立可验收交付物。
+- 实施模型：父任务负责需求、全局设计、子任务地图和最终集成；一个已归档 GitHub 基线子任务加九个功能 Spec 子任务拥有独立可验收交付物。
 - 事实来源：真实源码、manifest、测试、当前 Spec、GitNexus 结构查询和 GitHub/remote 现场；项目文档只作为辅助证据。
 
 ## 2. 设计目标
@@ -229,26 +229,28 @@ sequenceDiagram
 ```mermaid
 flowchart TD
     A["1. github-fork-upstream-baseline"] --> B["2. global-architecture-spec"]
-    B --> C["3. python-backend-functional-spec"]
-    B --> D["4. desktop-functional-spec"]
-    B --> E["5. bootstrap-installer-functional-spec"]
-    B --> F["6. shared-transport-spec"]
-    B --> G["7. tui-ink-functional-spec"]
-    B --> H["8. web-dashboard-functional-spec"]
-    B --> I["9. website-functional-spec"]
-    C --> J["10. spec-governance-integration-gate"]
-    D --> J
-    E --> J
-    F --> J
-    G --> J
-    H --> J
-    I --> J
+    B --> C["3. agent-core-runtime-functional-spec"]
+    B --> D["4. kanban-functional-spec"]
+    B --> E["5. gateway-platform-functional-spec"]
+    B --> F["6. desktop-functional-spec"]
+    B --> G["7. bootstrap-installer-functional-spec"]
+    B --> H["8. tui-ink-functional-spec"]
+    B --> I["9. web-dashboard-functional-spec"]
+    B --> J["10. website-functional-spec"]
+    C --> K["父任务最终跨模块验收"]
+    D --> K
+    E --> K
+    F --> K
+    G --> K
+    H --> K
+    I --> K
+    J --> K
 ```
 
 - 子任务 1 建立安全写入目标和个人协作面。
-- 子任务 2 固定全局信息架构和 package/layer 导航。
-- 子任务 3-9 按真实 ownership 完成包级知识；Web Dashboard 与 Website 独立交付。
-- 子任务 10 只实现机器门禁、测试和 CI 接入；跨包事实抽查与最终 diff 验收由父任务负责。
+- 子任务 2 固定功能优先的全局信息架构，并承载 Shared transport 与机器治理契约。
+- 子任务 3-10 按真实功能 ownership 完成 Agent Core、Kanban、Gateway 和各用户运行面；Web Dashboard 与 Website 独立交付。
+- 各功能任务负责自己的源码证据与图表，父任务负责跨模块事实抽查和最终 diff 验收。
 - 父任务最后只做跨子任务验收、剩余风险审计和归档，不重复包级实现。
 
 ## 10. 兼容与迁移
@@ -273,7 +275,7 @@ flowchart TD
 
 ## 12. 完成定义
 
-- 十个子任务各自通过验收。
+- 已归档基线任务和九个功能子任务各自通过验收。
 - 全局导航覆盖所有主要 package/layer，前后端技术栈清晰分离。
 - 关键结构、类、状态、ER 和时序均有可解析图表与源码证据。
 - Spec impact 本地检查、测试和 CI 全绿。

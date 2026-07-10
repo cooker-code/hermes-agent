@@ -21,18 +21,18 @@
   "children": [
     "07-10-github-fork-upstream-baseline",
     "07-10-global-architecture-spec",
-    "07-10-python-backend-functional-spec",
     "07-10-desktop-functional-spec",
     "07-10-bootstrap-installer-functional-spec",
-    "07-10-shared-transport-spec",
     "07-10-tui-ink-functional-spec",
     "07-10-web-dashboard-functional-spec",
     "07-10-website-functional-spec",
-    "07-10-spec-governance-integration-gate"
+    "07-10-agent-core-runtime-functional-spec",
+    "07-10-kanban-functional-spec",
+    "07-10-gateway-platform-functional-spec"
   ],
   "parent": null,
   "relatedFiles": [],
-  "notes": "",
+  "notes": "Human-first functional Spec map: nine active children own global navigation, Agent Core, Kanban, Gateway, Desktop, Bootstrap Installer, TUI, Web Dashboard, and Website. Shared transport and machine governance are cross-cutting deliverables in the global child and relevant feature children.",
   "meta": {
     "github": {
       "repository": "cooker-code/hermes-agent",

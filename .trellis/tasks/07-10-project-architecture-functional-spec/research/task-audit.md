@@ -31,14 +31,17 @@
 |---|---|---|
 | `07-10-project-architecture-functional-spec` | 保留为纯父任务，最后执行跨包验收 | 任务地图独立提交；现在不 finish |
 | `07-10-global-architecture-spec` | 必需的全局入口、架构图和技术栈分层 | 独立功能提交 |
-| `07-10-python-backend-functional-spec` | 方向正确，但内部按 Agent、扩展、Gateway/RPC、调度/Kanban、配置存储等功能域拆 commit | 同 task 多模块 commit |
+| `07-10-python-backend-functional-spec` | 技术层过宽，不符合人的功能阅读路径 | 删除并替换为 Agent Core、Kanban、Gateway 三个功能任务 |
 | `07-10-desktop-functional-spec` | Electron Main/Preload、Renderer、Python backend 组成一个产品面 | 按前后端边界组织同一 task |
 | `07-10-bootstrap-installer-functional-spec` | React WebView 与 Tauri/Rust 组成完整安装链路 | 按前后端边界组织同一 task |
-| `07-10-shared-transport-spec` | 独立共享传输契约模块 | 独立功能提交 |
+| `07-10-shared-transport-spec` | Shared transport 是 Desktop/Web/TUI 的跨模块协议，不是用户独立功能 | 删除任务；契约并入全局 engineering 与相关功能文档 |
 | `07-10-tui-ink-functional-spec` | 任务保留，但 TUI 与 Ink runtime 分两个 commit | 同 task 两个模块 commit |
 | `07-10-web-dashboard-functional-spec` | 独立 Web Dashboard 运行面 | 独立功能提交 |
 | `07-10-website-functional-spec` | 独立 Docusaurus 文档站 | 独立功能提交 |
-| `07-10-spec-governance-integration-gate` | 保留并收窄为机器门禁、测试、CI、模板 | 父任务负责最终人工事实/diff 验收 |
+| `07-10-spec-governance-integration-gate` | 治理是所有功能 Spec 的共同完成条件，不应成为人的功能入口 | 删除任务；机器检查并入全局任务，父任务负责最终验收 |
+| `07-10-agent-core-runtime-functional-spec` | 对话运行时、状态与扩展的用户功能入口 | 独立功能提交 |
+| `07-10-kanban-functional-spec` | Kanban Dashboard、后端与 worker adapter 的完整功能链 | 独立功能提交 |
+| `07-10-gateway-platform-functional-spec` | 外部平台接入、session 与 delivery 的完整功能链 | 独立功能提交 |
 
 ## 不纳入提交
 

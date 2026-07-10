@@ -1,20 +1,19 @@
-# 重构 Web Dashboard 功能 Spec
+# 建立 Web Dashboard 前后端功能 Spec
 
 ## Goal
 
-独立说明 `web/` Dashboard 运行时，覆盖管理页面、嵌入式 TUI chat、profile/auth、插件运行时和浏览器到 Python 后端的多通道通信。
+按管理页面、嵌入 TUI Chat 和 plugin UI 三类用户路径说明 React Dashboard、Python server、REST/WS/PTY 和共享 transport。
 
-## Requirements
+## Deliverables
 
-- 覆盖 routes/pages、REST auth 与 profile scope、TanStack Query 状态边界。
-- 覆盖 `/chat` 的 PTY、sidecar、events 三通道，以及 xterm.js 嵌入真实 `hermes --tui` 的约束。
-- 覆盖 dashboard plugin loader、SDK、持久挂载和插件前后端边界。
-- 配置路由/插件组件图、REST 数据流、三通道 chat 时序和 plugin load 时序。
-- 明确 Web Dashboard 不重新实现 TUI transcript/composer。
+- `.trellis/spec/features/web-dashboard/index.md`
+- `.trellis/spec/features/web-dashboard/frontend.md`
+- `.trellis/spec/features/web-dashboard/backend.md`
+- `.trellis/spec/features/web-dashboard/flows.md`
 
 ## Acceptance Criteria
 
-- [ ] Web 前端技术栈、Python backend ownership 和传输边界分章说明。
-- [ ] auth/profile、PTY chat 和 plugin runtime 有真实源码级图表。
-- [ ] 关键结论引用 `web/`、`hermes_cli/web_server.py`、PTY bridge、插件 SDK 和代表测试。
-- [ ] Web typecheck、针对性测试和 Mermaid 解析通过。
+- [ ] route/page/query 状态与 Python API ownership 分开。
+- [ ] auth/profile、PTY/sidecar/events 三通道和 plugin load 有真实图表。
+- [ ] 明确 `/chat` 嵌入真实 TUI，不重写 transcript/composer。
+- [ ] typecheck、前后端测试、错误/fallback 和修改触发点完整。
