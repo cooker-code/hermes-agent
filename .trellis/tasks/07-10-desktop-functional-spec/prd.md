@@ -13,7 +13,7 @@
 
 ## Acceptance Criteria
 
-- [ ] Renderer、Main、Preload、shared client、Python backend owner 清晰分开。
-- [ ] local/remote backend、IPC/REST、JSON-RPC、窗口/session/profile 生命周期有图。
-- [ ] 安全边界、旧 runtime fallback、错误恢复和代表测试有真实证据。
-- [ ] 前端与后端技术栈独立可读。
+- [x] Renderer、Main、Preload、shared client、Python backend owner 清晰分开。
+- [x] local/remote backend、IPC/REST、JSON-RPC、窗口/session/profile 生命周期有图。
+- [x] 安全边界、旧 runtime fallback、错误恢复和代表测试有真实证据。
+- [x] 前端与后端技术栈独立可读。
