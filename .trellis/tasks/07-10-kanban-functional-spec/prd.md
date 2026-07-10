@@ -13,10 +13,10 @@
 
 ## Acceptance Criteria
 
-- [ ] 用户从看板操作到 task/run/worker 结果的链路可通过图快速理解。
-- [ ] 前端组件与 API、后端表/方法、profile routing 和 adapter 生命周期分别说明。
-- [ ] 状态迁移、claim/lease、日志、错误恢复和多 board 隔离有真实证据。
-- [ ] 前后端技术栈、测试命令和 Spec 更新触发点明确。
+- [x] 用户从看板操作到 task/run/worker 结果的链路可通过图快速理解。
+- [x] 前端组件与 API、后端表/方法、profile routing 和 adapter 生命周期分别说明。
+- [x] 状态迁移、claim/lease、日志、错误恢复和多 board 隔离有真实证据。
+- [x] 前后端技术栈、测试命令和 Spec 更新触发点明确。
 
 ## Out of Scope
 
