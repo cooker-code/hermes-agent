@@ -79,3 +79,50 @@
 ### Next Steps
 
 - None - task complete
+
+
+## Session 3: 整理 Trellis 任务并按功能模块提交
+
+**Date**: 2026-07-10
+**Task**: 整理 Trellis 任务并按功能模块提交
+**Package**: hermes-python
+**Branch**: `feat/kanban-worker-roster`
+
+### Summary
+
+删除两条错误方向任务；按 Trellis 基础、Kanban 路由、实机验证、架构门禁、Spec 规划、GitHub Fork 基线、Codex app-server 配置拆分提交；归档五个已完成任务。
+
+### Main Changes
+
+- 审计全部活跃 Trellis task，删除两条被 canonical profile routing 方案取代的错误方向任务。
+- 将混杂改动按 Trellis 基础、Kanban 路由、实机验证、架构门禁、Spec 规划、GitHub 工作流和 Codex runtime 拆分提交。
+- 拆开 Web Dashboard 与 Website 的 Spec 子任务，保留 9 个待实施子任务和 1 个父任务。
+- 将 5 个验收完成的 task 写入对应工作提交并归档到 `archive/2026-07/`。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `e456ac01d` | `chore(trellis): 初始化项目级工作流工具` |
+| `1d7c16cda` | `feat(trellis-task): 完成 Kanban profile agent adapter 路由` |
+| `9c6ea2aa3` | `test(trellis-task): 完成 Hermes Codex Pi adapter 实机验证` |
+| `fe67f67fa` | `chore(trellis-task): 归档 agent-adapters 接口运行态修复` |
+| `f2db8e4c4` | `docs(trellis-task): 固化架构改动双视角时序图门禁` |
+| `5c93eaaba` | `docs(trellis): 规划全项目架构与功能 Spec` |
+| `a66e666d3` | `docs(trellis-task): 建立个人 Fork 与 upstream PR 基线` |
+| `01928cad1` | `fix(trellis-task): 支持配置 Codex app-server 二进制` |
+
+### Testing
+
+- [OK] Kanban worker routes、DB 与 CLI：288 passed。
+- [OK] profiles 与 Dashboard：270 passed。
+- [OK] Codex runtime：125 passed；相关模块 `py_compile` 和 JavaScript `node --check` 通过。
+- [OK] Codex task 的 4 张 Mermaid 时序图成功渲染；相关 Trellis task context 全部 validate 通过。
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- 按父任务中的子任务顺序继续完成各功能域 Spec；提交 PR 前从最新 `upstream/develop` 构造干净分支并复验。
