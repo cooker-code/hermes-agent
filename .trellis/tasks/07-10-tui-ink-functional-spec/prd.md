@@ -13,7 +13,7 @@
 
 ## Acceptance Criteria
 
-- [ ] Ink UI、Python backend、共享/非共享 transport 和状态 owner 清楚。
-- [ ] prompt/slash、tool event、approval、stdio/WS attach 链路有真实时序。
-- [ ] Yoga/layout、frame diff、TTY/input、宽字符、selection、backpressure 有证据。
-- [ ] TypeScript/Python 技术栈与代表回归测试可执行。
+- [x] Ink UI、Python backend、共享/非共享 transport 和状态 owner 清楚。
+- [x] prompt/slash、tool event、approval、stdio/WS attach 链路有真实时序。
+- [x] Yoga/layout、frame diff、TTY/input、宽字符、selection、backpressure 有证据。
+- [x] TypeScript/Python 技术栈与代表回归测试可执行。
