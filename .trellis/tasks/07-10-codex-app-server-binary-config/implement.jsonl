@@ -1,0 +1,2 @@
+{"file":".trellis/spec/hermes-python/backend/codex-app-server-runtime.md","reason":"遵循 Codex CLI 路径配置与传播契约"}
+{"file":".trellis/spec/hermes-python/backend/configuration-packaging.md","reason":"确认非秘密行为配置进入 config.yaml"}

@@ -1602,6 +1602,13 @@ def init_agent(
     # Read explicit model output-token override from config when the
     # caller did not pass one directly.
     _model_cfg = _agent_cfg.get("model", {})
+    agent.codex_bin = None
+    if isinstance(_model_cfg, dict):
+        _configured_codex_bin = _model_cfg.get("codex_bin")
+        if _configured_codex_bin is not None:
+            _configured_codex_bin = str(_configured_codex_bin).strip()
+            if _configured_codex_bin:
+                agent.codex_bin = _configured_codex_bin
     if agent.max_tokens is None and isinstance(_model_cfg, dict):
         _config_max_tokens = _model_cfg.get("max_tokens")
         if _config_max_tokens is not None:

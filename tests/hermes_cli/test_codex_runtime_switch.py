@@ -90,6 +90,22 @@ class TestApply:
         assert "codex_app_server" in r.message
         assert "0.130.0" in r.message
 
+    def test_configured_codex_bin_is_used_for_binary_check(self):
+        cfg = {
+            "model": {
+                "openai_runtime": "codex_app_server",
+                "codex_bin": "/Applications/Codex.app/Contents/Resources/codex",
+            }
+        }
+        with patch.object(crs, "check_codex_binary_ok",
+                          return_value=(True, "0.142.5")) as bin_check:
+            r = crs.apply(cfg, None)
+        assert r.success
+        bin_check.assert_called_once_with(
+            "/Applications/Codex.app/Contents/Resources/codex"
+        )
+        assert "/Applications/Codex.app/Contents/Resources/codex" in r.message
+
     def test_no_change_when_already_set(self):
         cfg = {"model": {"openai_runtime": "auto"}}
         r = crs.apply(cfg, "auto")

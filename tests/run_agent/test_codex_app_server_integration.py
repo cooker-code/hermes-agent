@@ -70,6 +70,41 @@ class TestApiModeAccepted:
         agent = _make_codex_agent()
         assert agent.api_mode == "codex_app_server"
 
+    def test_model_codex_bin_is_passed_to_codex_session(self, monkeypatch):
+        captured: dict[str, str] = {}
+
+        def fake_init(self, **kwargs):
+            captured["codex_bin"] = kwargs["codex_bin"]
+            self._thread_id = "thread-stub-1"
+
+        def fake_run_turn(self, user_input: str, **kwargs):
+            return TurnResult(
+                final_text="ok",
+                projected_messages=[{"role": "assistant", "content": "ok"}],
+                turn_id="turn-stub-1",
+                thread_id="thread-stub-1",
+            )
+
+        monkeypatch.setattr(CodexAppServerSession, "__init__", fake_init)
+        monkeypatch.setattr(CodexAppServerSession, "run_turn", fake_run_turn)
+        with patch(
+            "hermes_cli.config.load_config",
+            return_value={
+                "model": {
+                    "codex_bin": "/Applications/Codex.app/Contents/Resources/codex"
+                }
+            },
+        ):
+            agent = _make_codex_agent()
+
+        with patch.object(agent, "_spawn_background_review", return_value=None):
+            agent.run_conversation("hello")
+
+        assert (
+            captured["codex_bin"]
+            == "/Applications/Codex.app/Contents/Resources/codex"
+        )
+
 
 class TestRunConversationCodexPath:
     def test_run_conversation_returns_codex_shape(self, fake_session):
@@ -759,4 +794,3 @@ class TestCodexToolProgressBridge:
 
         assert "on_event" in captured_init and captured_init["on_event"] is not None
         assert ("tool.started", "exec_command", "pytest") in events
-

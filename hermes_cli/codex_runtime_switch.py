@@ -87,13 +87,29 @@ def set_runtime(config: dict, new_value: str) -> str:
     return old
 
 
-def check_codex_binary_ok() -> tuple[bool, Optional[str]]:
+def get_configured_codex_bin(config: dict) -> Optional[str]:
+    """Return model.codex_bin when configured, otherwise None."""
+    if not isinstance(config, dict):
+        return None
+    model_cfg = config.get("model") or {}
+    if not isinstance(model_cfg, dict):
+        return None
+    value = model_cfg.get("codex_bin")
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def check_codex_binary_ok(
+    codex_bin: Optional[str] = None,
+) -> tuple[bool, Optional[str]]:
     """Best-effort verification that codex CLI is installed at acceptable
     version. Returns (ok, version_or_message)."""
     try:
         from agent.transports.codex_app_server import check_codex_binary
 
-        return check_codex_binary()
+        return check_codex_binary(codex_bin=codex_bin or "codex")
     except Exception as exc:  # pragma: no cover
         return False, f"codex check failed: {exc}"
 
@@ -115,6 +131,7 @@ def apply(
     Returns: CodexRuntimeStatus describing the outcome.
     """
     current = get_current_runtime(config)
+    codex_bin = get_configured_codex_bin(config)
 
     # Cache the codex binary check for this apply() call. Subprocess spawn
     # is cheap (~50ms for `codex --version`), but we'd otherwise call it up
@@ -125,15 +142,21 @@ def apply(
     def _check_binary_cached() -> tuple[bool, Optional[str]]:
         nonlocal _binary_check
         if _binary_check is None:
-            _binary_check = check_codex_binary_ok()
+            _binary_check = check_codex_binary_ok(codex_bin)
         return _binary_check
 
     # Read-only call: just report state
     if new_value is None:
         ok, ver = _check_binary_cached()
+        codex_label = f"codex CLI ({codex_bin})" if codex_bin else "codex CLI"
+        codex_status = (
+            f"OK {ver or ''}".rstrip()
+            if ok
+            else "not available — " + (ver or "install with `npm i -g @openai/codex`")
+        )
         msg = (
             f"openai_runtime: {current}\n"
-            f"codex CLI: {'OK ' + ver if ok else 'not available — ' + (ver or 'install with `npm i -g @openai/codex`')}"
+            f"{codex_label}: {codex_status}"
         )
         return CodexRuntimeStatus(
             success=True,
@@ -175,7 +198,8 @@ def apply(
                 message=(
                     "Cannot enable codex_app_server runtime: "
                     f"{ver_or_msg or 'codex CLI not available'}\n"
-                    "Install with: npm i -g @openai/codex"
+                    "Install with: npm i -g @openai/codex, or set model.codex_bin "
+                    "to the full Codex CLI path."
                 ),
                 codex_binary_ok=False,
                 codex_version=None,

@@ -27,6 +27,7 @@
 | [tools-plugins-and-skills](./tools-plugins-and-skills.md) | 工具注册、toolset、plugin、skill 决策 |
 | [data-storage-and-kanban](./data-storage-and-kanban.md) | SQLite、session、Kanban、worker 生命周期 |
 | [profile-agent-adapter-policy](./profile-agent-adapter-policy.md) | profile agent adapter policy 元数据边界 |
+| [codex-app-server-runtime](./codex-app-server-runtime.md) | Codex App-Server 二进制配置与运行时传递契约 |
 | [testing-quality](./testing-quality.md) | 测试隔离、lint/typecheck、质量门禁 |
 
 ## 技术框架速览
