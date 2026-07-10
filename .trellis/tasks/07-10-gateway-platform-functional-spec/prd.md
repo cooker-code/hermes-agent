@@ -13,10 +13,10 @@
 
 ## Acceptance Criteria
 
-- [ ] Telegram/Discord/Slack 等平台共享接口与差异化入口清晰。
-- [ ] event → session → AIAgent → progress/result delivery 的真实方法链可阅读。
-- [ ] slash command、hook、附件、线程/用户映射和错误恢复有源码证据。
-- [ ] 不把平台 adapter 误称传统前端；技术栈和测试按接入层/后端分开。
+- [x] Telegram/Discord/Slack 等平台共享接口与差异化入口清晰。
+- [x] event → session → AIAgent → progress/result delivery 的真实方法链可阅读。
+- [x] slash command、hook、附件、线程/用户映射和错误恢复有源码证据。
+- [x] 不把平台 adapter 误称传统前端；技术栈和测试按接入层/后端分开。
 
 ## Out of Scope
 
