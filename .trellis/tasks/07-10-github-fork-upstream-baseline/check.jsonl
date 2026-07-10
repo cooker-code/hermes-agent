@@ -1,0 +1,4 @@
+{"file":".trellis/spec/hermes-python/governance/github-fork-workflow.md","reason":"核对 remote、Issue、PR、同步和回滚契约与现场一致"}
+{"file":".trellis/spec/guides/github-fork-workflow.md","reason":"核对短思考指南能到达治理层可执行契约"}
+{"file":".trellis/spec/guides/index.md","reason":"核对新规范可从 guides 导航发现"}
+{"file":".trellis/tasks/07-10-github-fork-upstream-baseline/research/postflight.md","reason":"核对本地、GitHub 和 WIP 保护证据"}

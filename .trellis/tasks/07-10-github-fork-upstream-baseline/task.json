@@ -1,0 +1,35 @@
+{
+  "id": "github-fork-upstream-baseline",
+  "name": "github-fork-upstream-baseline",
+  "title": "建立个人 Fork、upstream 与 PR 基线",
+  "description": "",
+  "status": "in_progress",
+  "dev_type": null,
+  "scope": "github-workflow",
+  "package": "hermes-python",
+  "priority": "P2",
+  "creator": "hermes",
+  "assignee": "hermes",
+  "createdAt": "2026-07-10",
+  "completedAt": null,
+  "branch": null,
+  "base_branch": "develop",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": "07-10-project-architecture-functional-spec",
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {
+    "github": {
+      "repository": "cooker-code/hermes-agent",
+      "issue": 1,
+      "issueUrl": "https://github.com/cooker-code/hermes-agent/issues/1",
+      "classification": "second-development",
+      "upstreamRepository": "NousResearch/hermes-agent",
+      "upstreamBaseline": "1a477697156cd50a3c2fc5d6a10af6ca89f02d06"
+    }
+  }
+}
