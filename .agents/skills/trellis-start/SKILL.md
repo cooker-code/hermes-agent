@@ -47,7 +47,7 @@ From Step 1 you know the current task and status. Check the task directory:
   ```bash
   python3 ./.trellis/scripts/get_context.py --mode phase --step 2.1 --platform codex
   ```
-- **No active task** → classify first. For simple conversation / small task, ask only whether this turn should create a Trellis task. For complex work, ask whether you may create a Trellis task and enter planning. If the user says no, skip Trellis for this session.
+- **No active task** → Trellis is opt-in. If the user did not explicitly request Trellis, skip it and continue the request directly without asking whether to create a task. If the user explicitly requests Trellis or asks to create a Trellis task, treat that as task-creation consent and enter Phase 1.
 
 ---
 
