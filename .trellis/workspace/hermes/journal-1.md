@@ -126,3 +126,46 @@
 ### Next Steps
 
 - 按父任务中的子任务顺序继续完成各功能域 Spec；提交 PR 前从最新 `upstream/develop` 构造干净分支并复验。
+
+
+## Session 4: 按功能模块完成 Hermes 全项目 Spec
+
+**Date**: 2026-07-10
+**Task**: 按功能模块完成 Hermes 全项目 Spec
+**Package**: hermes-python
+**Branch**: `develop`
+
+### Summary
+
+将九个 Trellis 子任务调整为全局入口加八个功能模块；并行研究 Agent Core、Kanban、Gateway、Desktop、Installer、TUI、Web Dashboard、Website，落地人类可读 Spec、Mermaid 图、Spec 同步检查与 CI 门禁，完成验证并归档全部子任务和父任务。
+
+### Main Changes
+
+(Add details)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `d8b0d18e7` | (see git log) |
+| `82062a7fa` | (see git log) |
+| `becfc265f` | (see git log) |
+| `eb8b0f949` | (see git log) |
+| `277d1432e` | (see git log) |
+| `17189e0e2` | (see git log) |
+| `d68203ec9` | (see git log) |
+| `231b57856` | (see git log) |
+| `b86daf8a0` | (see git log) |
+| `59849385f` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
