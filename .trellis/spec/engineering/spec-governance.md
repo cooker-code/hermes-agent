@@ -2,7 +2,7 @@
 
 ## 强制规则
 
-修改功能设计、接口、配置、canonical 状态、存储、进程生命周期、transport、兼容或错误分支时，代码和对应功能 Spec 必须在同一个功能 PR 中更新。`master/main` 保持与 `upstream` 一致，二开提交进入 `develop`；详细 Git 规则见 [GitHub 二开工作流](../hermes-python/governance/github-fork-workflow.md)。
+修改功能设计、接口、配置、canonical 状态、存储、进程生命周期、transport、兼容或错误分支时，代码和对应功能 Spec 必须在同一个功能 PR 中更新。`master/main` 保持与 `upstream` 一致，二开提交进入 `dev`；详细 Git 规则见 [GitHub 二开工作流](../hermes-python/governance/github-fork-workflow.md)。
 
 ```mermaid
 flowchart LR

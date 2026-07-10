@@ -43,7 +43,7 @@ flowchart LR
 
 - [共享传输](./engineering/shared-transports.md)：JSON-RPC、WebSocket、PTY、stdio 的使用者和边界。
 - [Spec 治理](./engineering/spec-governance.md)：何时必须更新 Spec、检查内容和允许的无影响声明。
-- [GitHub 二开工作流](./hermes-python/governance/github-fork-workflow.md)：`develop` 二开与只读 `upstream/main`。
+- [GitHub 二开工作流](./hermes-python/governance/github-fork-workflow.md)：`dev` 二开与只读 `upstream/main`。
 
 ## 技术规则入口
 

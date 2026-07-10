@@ -6,7 +6,7 @@
 
 - 官方代码持续可同步。
 - 所有写入只进入个人仓库。
-- 所有二开内容只集成到 `develop`，官方镜像 `main` 不承载二开提交。
+- 所有二开内容只集成到 `dev`，官方镜像 `main` 不承载二开提交。
 - 每个改动先判定 Issue，再形成单一完整功能 PR。
 - 本地实验、测试、Spec 和 CI 通过后才进入 PR。
 - 官方实现同类能力后，能够定位并淘汰二开补丁。
@@ -24,11 +24,11 @@
 |---|---|---|
 | 验证写入身份 | `env -u GITHUB_TOKEN gh api user --jq .login` | 精确返回 `cooker-code` |
 | 同步个人镜像 | `gh repo sync cooker-code/hermes-agent --branch main` | 个人 `main` 无 force 快进到官方 SHA |
-| 创建二开基线 | `POST /repos/cooker-code/hermes-agent/git/refs`，`ref=refs/heads/develop` | `develop` 指向已验证的 personal main SHA |
-| 配置个人仓库 | `gh repo edit cooker-code/hermes-agent --default-branch develop --enable-issues` | 默认分支和 Issues 状态同时可读验证 |
+| 创建二开基线 | `POST /repos/cooker-code/hermes-agent/git/refs`，`ref=refs/heads/dev` | `dev` 指向已验证的 personal main SHA |
+| 配置个人仓库 | `gh repo edit cooker-code/hermes-agent --default-branch dev --enable-issues` | 默认分支和 Issues 状态同时可读验证 |
 | 保护官方 remote | `git remote set-url --push upstream no_push` | 任何 `git push upstream` 在本地失败 |
 | 固定默认写入 | `git config remote.pushDefault origin` | 未显式指定 remote 的 push 选择个人仓库 |
-| 创建功能 PR | `gh pr create --repo cooker-code/hermes-agent --base develop --head <feature>` | PR 只存在于个人 Fork，且目标为 `develop` |
+| 创建功能 PR | `gh pr create --repo cooker-code/hermes-agent --base dev --head <feature>` | PR 只存在于个人 Fork，且目标为 `dev` |
 
 所有 GitHub 写命令都必须显式包含 `cooker-code/hermes-agent`；官方仓库只允许 read/list/view/search 和 Git fetch。
 
@@ -39,7 +39,7 @@
 ```mermaid
 flowchart LR
     U["upstream/main<br/>官方权威基线"] -->|只读 fetch| OM["origin/main<br/>官方干净镜像"]
-    OM -->|初始化或 sync PR| OD["origin/develop<br/>个人默认分支"]
+    OM -->|初始化或 sync PR| OD["origin/dev<br/>个人默认分支"]
     OD --> F["feature/*<br/>单一 Issue / 可选 Trellis task"]
     F -->|个人仓库 PR + CI| OD
     U -.->|搜索 Issue / PR / commit| I["官方证据"]
@@ -51,13 +51,13 @@ flowchart LR
 |---|---|---|---|
 | `upstream` | `NousResearch/hermes-agent` | fetch、compare、Issue/PR/commit 检索 | push、创建官方 Issue/PR、修改官方设置 |
 | `origin` | `cooker-code/hermes-agent` | push feature、创建个人 Issue/PR、同步个人 main | 把二开提交直接写进 main |
-| `main` | 官方镜像；等同用户所称 `master` 基线 | 只允许无 force 快进到 `upstream/main` | 任何二开 commit、feature/develop merge、squash、rebase、force push |
-| `develop` | 唯一二开集成分支 | 接收验证通过的功能分支、二开配置、Spec 和 Hook | 未验证的直接合入、反向合入 `main` |
+| `main` | 官方镜像；等同用户所称 `master` 基线 | 只允许无 force 快进到 `upstream/main` | 任何二开 commit、feature/dev merge、squash、rebase、force push |
+| `dev` | 唯一二开集成分支 | 接收验证通过的功能分支、二开配置、Spec 和 Hook | 未验证的直接合入、反向合入 `main` |
 | `feature/*` | 单一完整功能 | 实现、实验、测试、Spec | 混合多个无关需求 |
 
 ### 为什么采用双基线
 
-`main` 保持官方镜像，可直接回答“官方现在是什么”；`develop` 保留全部个人二开，可直接回答“个人版本增加了什么”。本仓库官方默认分支名是 `main`；其他环境若称为 `master`，也必须执行同一镜像契约。
+`main` 保持官方镜像，可直接回答“官方现在是什么”；`dev` 保留全部个人二开，可直接回答“个人版本增加了什么”。本仓库官方默认分支名是 `main`；其他环境若称为 `master`，也必须执行同一镜像契约。
 
 如果把二开提交直接放进 `main`：
 
@@ -74,7 +74,7 @@ sequenceDiagram
     actor Dev as 二开开发者
     participant Official as 官方 upstream
     participant Main as 个人 main
-    participant Develop as 个人 develop
+    participant Develop as 个人 dev
     participant Issue as 个人 Issue
 
     Dev->>Official: 核对最新 main 和 Fork parent
@@ -100,13 +100,13 @@ sequenceDiagram
     GH->>Official: GET branches/main
     GH->>Personal: POST merge-upstream(main)
     Personal-->>GH: fast-forward main
-    GH->>Personal: POST git/refs refs/heads/develop
-    GH->>Personal: PATCH default_branch=develop, has_issues=true
+    GH->>Personal: POST git/refs refs/heads/dev
+    GH->>Personal: PATCH default_branch=dev, has_issues=true
     Git->>Config: remote rename origin upstream
     Git->>Config: remote.upstream.pushurl=no_push
     Git->>Config: remote add origin(personal)
     Git->>Official: fetch upstream main
-    Git->>Personal: fetch origin main develop
+    Git->>Personal: fetch origin main dev
 ```
 
 ### 首次初始化检查
@@ -143,19 +143,19 @@ env -u GITHUB_TOKEN gh repo sync cooker-code/hermes-agent --branch main
 - 同步后 official/personal main SHA 必须一致。
 - 不在有二开提交的 main 上执行该命令。
 
-建立 `develop`：
+建立 `dev`：
 
 1. 查询 personal main SHA。
-2. 查询 `refs/heads/develop`。
+2. 查询 `refs/heads/dev`。
 3. 不存在时在 personal main SHA 创建。
 4. 已存在且 SHA 不同则停止，不能覆盖。
-5. 将个人默认分支设为 `develop`。
+5. 将个人默认分支设为 `dev`。
 
 启用 Issues 和默认分支：
 
 ```bash
 env -u GITHUB_TOKEN gh repo edit cooker-code/hermes-agent \
-  --default-branch develop \
+  --default-branch dev \
   --enable-issues
 ```
 
@@ -170,7 +170,7 @@ git remote add origin https://github.com/cooker-code/hermes-agent.git
 git config remote.pushDefault origin
 
 git -c http.version=HTTP/1.1 fetch --no-tags upstream main
-git -c http.version=HTTP/1.1 fetch --no-tags origin main develop
+git -c http.version=HTTP/1.1 fetch --no-tags origin main dev
 ```
 
 目标验证：
@@ -261,14 +261,14 @@ sequenceDiagram
     participant Local as 本地实验/测试
     participant Spec as Trellis Spec
     participant CI as GitHub Actions
-    participant PR as PR → develop
+    participant PR as PR → dev
 
     Dev->>Issue: 确认分类、基线和验收
     alt 用户明确要求 Trellis
         Issue->>Task: 建立可验证任务
-        Task->>Branch: 从最新 develop 创建
+        Task->>Branch: 从最新 dev 创建
     else 默认不使用 Trellis
-        Issue->>Branch: 从最新 develop 创建
+        Issue->>Branch: 从最新 dev 创建
     end
     Branch->>Local: 实现并运行真实实验
     Local-->>Branch: 功能可用、回归通过
@@ -283,7 +283,7 @@ sequenceDiagram
 PR 必须同时满足：
 
 - 一个 PR 对应一个可说明的完整功能。
-- 基于最新 `develop`，并记录 upstream main SHA。
+- 基于最新 `dev`，并记录 upstream main SHA。
 - upstream Issue/PR/commit 判定完成。
 - 本地真实实验可用。
 - 针对性测试、必要回归、lint/typecheck 通过。
@@ -302,12 +302,12 @@ sequenceDiagram
     participant Main as origin/main
     participant Sync as sync/upstream-YYYYMMDD
     participant CI as 个人 CI
-    participant Develop as origin/develop
+    participant Develop as origin/dev
 
     Dev->>Up: fetch 最新官方代码
     Dev->>Main: 无 force 同步官方镜像
     Main-->>Dev: main 与 upstream 一致
-    Dev->>Sync: 从最新 develop 创建同步分支
+    Dev->>Sync: 从最新 dev 创建同步分支
     Sync->>Up: 合并 upstream/main
     Sync->>CI: 运行冲突修复、测试、Spec impact
     CI-->>Dev: checks 全绿
@@ -328,13 +328,13 @@ sequenceDiagram
 
     Git->>Up: fetch --no-tags upstream main
     GH->>Origin: repo sync cooker-code/hermes-agent --branch main
-    Git->>Origin: fetch origin main develop
-    Git->>Worktree: switch develop + pull --ff-only
+    Git->>Origin: fetch origin main dev
+    Git->>Worktree: switch dev + pull --ff-only
     Git->>Worktree: switch -c sync/upstream-YYYYMMDD
     Git->>Worktree: merge --no-ff upstream/main
     Worktree->>Worktree: resolve + tests + Spec impact
     Git->>Origin: push sync branch
-    GH->>Origin: pr create --base develop
+    GH->>Origin: pr create --base dev
 ```
 
 不要在有未提交文件的主 checkout 中合并 upstream。使用干净 worktree 或干净分支完成同步 PR。
@@ -344,10 +344,10 @@ sequenceDiagram
 ```bash
 git -c http.version=HTTP/1.1 fetch --no-tags upstream main
 env -u GITHUB_TOKEN gh repo sync cooker-code/hermes-agent --branch main
-git -c http.version=HTTP/1.1 fetch --no-tags origin main develop
+git -c http.version=HTTP/1.1 fetch --no-tags origin main dev
 
-git switch develop
-git pull --ff-only origin develop
+git switch dev
+git pull --ff-only origin dev
 git switch -c sync/upstream-YYYYMMDD
 git merge --no-ff upstream/main
 ```
@@ -359,7 +359,7 @@ git merge --no-ff upstream/main
 3. 重新应用仍有必要的二开契约。
 4. 更新受影响 Spec 与图。
 5. 运行对应 package 的真实测试。
-6. 以个人 sync PR 合入 `develop`。
+6. 以个人 sync PR 合入 `dev`。
 
 ## 4. Validation & Error Matrix
 
@@ -367,10 +367,10 @@ git merge --no-ff upstream/main
 |---|---|
 | Fork main 不是纯 behind | 停止；不得使用 `--force` |
 | personal/official main 同步后 SHA 不同 | 停止并核查 Fork network |
-| `develop` 已存在且历史不同 | 不移动 ref，先审计已有分支 |
+| `dev` 已存在且历史不同 | 不移动 ref，先审计已有分支 |
 | remote 配错 | 按迁移前快照恢复 `.git/config` |
 | 误建个人 Issue | 关闭并写明原因，不删除审计轨迹 |
-| upstream merge 冲突 | 保留 sync 分支，禁止直接污染 develop |
+| upstream merge 冲突 | 保留 sync 分支，禁止直接污染 dev |
 | 官方已实现二开能力 | 建立淘汰任务，删除补丁和对应 Spec 差异 |
 | CI/Spec gate 未通过 | 不创建或不合并 PR |
 
@@ -378,8 +378,8 @@ git merge --no-ff upstream/main
 
 | Case | 输入状态 | 预期行为 |
 |---|---|---|
-| Good：首次初始化 | personal main 纯 behind，`develop` 不存在，身份为 `cooker-code` | 无 force 同步 main；在同 SHA 创建 develop；启用 Issues；验证后继续 |
-| Good：日常功能 | upstream 判定、个人 Issue、实验、测试和 Spec 全部完成；Trellis 仅在显式要求时存在 | 从 `develop` 创建单功能分支，只向个人 Fork 创建 PR |
+| Good：首次初始化 | personal main 纯 behind，`dev` 不存在，身份为 `cooker-code` | 无 force 同步 main；在同 SHA 创建 dev；启用 Issues；验证后继续 |
+| Good：日常功能 | upstream 判定、个人 Issue、实验、测试和 Spec 全部完成；Trellis 仅在显式要求时存在 | 从 `dev` 创建单功能分支，只向个人 Fork 创建 PR |
 | Base：无 Spec 影响 | 纯机械变更，不改变架构、契约、配置、存储、生命周期或数据流 | PR 写 `spec-impact: none` 和可复核理由，不制造空洞 Spec diff |
 | Base：官方已有记录 | 官方已有同类 Issue/PR，但仍需个人补丁 | 个人 Issue 引用官方记录；未经授权不向官方写入 |
 | Bad：个人 main 有 ahead commit | Fork main 不是官方纯镜像 | 停止 sync，禁止 `--force`，先审计并迁出二开提交 |
@@ -391,7 +391,7 @@ git merge --no-ff upstream/main
 ```bash
 git remote -v
 git remote get-url --push upstream
-git rev-parse upstream/main origin/main origin/develop
+git rev-parse upstream/main origin/main origin/dev
 env -u GITHUB_TOKEN gh repo view cooker-code/hermes-agent \
   --json defaultBranchRef,hasIssuesEnabled,parent
 env -u GITHUB_TOKEN gh issue list --repo cooker-code/hermes-agent
@@ -403,7 +403,7 @@ env -u GITHUB_TOKEN gh issue list --repo cooker-code/hermes-agent
 - `upstream` fetch 指向官方、push 为 `no_push`。
 - `remote.pushDefault` 是 `origin`，未显式指定 remote 的 push 也不会落到官方。
 - personal `main` 与 official `main` 一致。
-- `develop` 是个人默认分支。
+- `dev` 是个人默认分支。
 - Issues 已启用。
 - 当前本地 WIP branch/HEAD/status 没被 remote 操作改变。
 
@@ -434,12 +434,12 @@ git merge feature/my-change
 ```bash
 git remote set-url --push upstream no_push
 git config remote.pushDefault origin
-git switch develop
+git switch dev
 git switch -c feature/my-change
 git push -u origin feature/my-change
 env -u GITHUB_TOKEN gh pr create \
   --repo cooker-code/hermes-agent \
-  --base develop \
+  --base dev \
   --head feature/my-change
 ```
 
@@ -449,7 +449,7 @@ env -u GITHUB_TOKEN gh pr create \
 
 - 官方或个人仓库地址变化。
 - remote 名称/职责变化。
-- main/develop/feature/sync 分支策略变化。
+- main/dev/feature/sync 分支策略变化。
 - Issue 分类或字段变化。
 - PR base、准入条件、CI required check 变化。
 - upstream 同步、冲突处理或回滚流程变化。
