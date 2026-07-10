@@ -69,12 +69,12 @@ jq event_msg
 
 结论：
 
-- 隔离 smoke 证明 dispatcher 到 profile worker 的本机进程启动成立。
+- 隔离 smoke 证明 dispatcher 到 profile agent adapter 的本机进程启动成立。
 - 隔离 smoke 未进入 Codex app-server runtime，原因是 Hermes openai-codex 凭据绑定在真实 profile home，不在临时 home。
 - 本次实机 runtime 证据采用源笔记中的真实 reviewer profile run 复核。
 
 ## 当前配置注意点
 
-当前真实 `~/.hermes/profiles/reviewer/profile.yaml` 中 `worker_policy.primary_worker=codex`，真实 root config 也启用了 `kanban.worker_adapters.codex`。因此如果今天重新创建 `assignee=reviewer` 的 Kanban task 并直接让 dispatcher 跑，可能会走外部 `codex exec` adapter，而不是源笔记中的 Hermes profile worker -> Codex app-server 链路。
+当前真实 `~/.hermes/profiles/reviewer/profile.yaml` 中 `agent_adapter_policy.primary_agent_adapter=codex`，真实 root config 也启用了 `kanban.agent_adapters.codex`。因此如果今天重新创建 `assignee=reviewer` 的 Kanban task 并直接让 dispatcher 跑，可能会走外部 `codex exec` adapter，而不是源笔记中的 Hermes profile agent adapter -> Codex app-server 链路。
 
-要复现源笔记链路，测试环境需要显式保证 route 为 `worker=hermes, profile=reviewer`，或者直接使用没有 `worker_policy.primary_worker=codex` 的临时 reviewer profile。
+要复现源笔记链路，测试环境需要显式保证 route 为 `agent_adapter=hermes, profile=reviewer`，或者直接使用没有 `agent_adapter_policy.primary_agent_adapter=codex` 的临时 reviewer profile。

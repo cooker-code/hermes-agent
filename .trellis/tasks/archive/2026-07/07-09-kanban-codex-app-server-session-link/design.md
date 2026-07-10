@@ -4,10 +4,10 @@
 
 目标链路分两段验证：
 
-1. Kanban dispatcher 段：`ready` task 经过 `kanban_workers.resolve_worker_route()` 解析到 `profile=reviewer`、`worker=hermes`、`adapter=hermes`，随后 `kanban_db._default_spawn()` 启动 `hermes -p reviewer --accept-hooks chat -q "work kanban task <id>"`，并注入 board、workspace、task、run、claim lock 等环境变量。
+1. Kanban dispatcher 段：`ready` task 经过 `kanban_workers.resolve_worker_route()` 解析到 `profile=reviewer`、`agent_adapter=hermes`、`adapter=hermes`，随后 `kanban_db._default_spawn()` 启动 `hermes -p reviewer --accept-hooks chat -q "work kanban task <id>"`，并注入 board、workspace、task、run、claim lock 等环境变量。
 2. reviewer runtime 段：reviewer profile 的 Hermes worker 读取 profile 配置，`AIAgent` 进入 `api_mode == "codex_app_server"`，由 `agent.codex_runtime.run_codex_app_server_turn()` 创建 `CodexAppServerSession`，调用 Codex app-server `thread/start`，日志出现 `agent.transports.codex_app_server_session: codex app-server thread started: id=<short> profile=<permission> cwd=<workspace>`，Codex 侧 JSONL session 落到 `~/.codex/sessions/YYYY/MM/DD/rollout-...<session_id>.jsonl`。
 
-这不是外部 `codex` worker adapter 路径。外部 adapter 是另一个能力面，需要 `kanban.worker_adapters.codex.argv_template`，不作为本任务主验收。
+这不是外部 `codex` agent adapter 路径。外部 adapter 是另一个能力面，需要 `kanban.agent_adapters.codex.argv_template`，不作为本任务主验收。
 
 ## 本地验证策略
 
