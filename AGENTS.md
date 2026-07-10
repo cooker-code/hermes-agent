@@ -26,6 +26,149 @@ reviewing any change:
   high. Most new capability should arrive as a CLI command + skill, a
   service-gated tool, or a plugin — not as core surface.
 
+## 二开分支与 Trellis 使用规则（必须）
+
+- 所有个人二开代码、配置、测试、Spec、Hook 和文档最终都合入 `develop`；
+  `develop` 是个人仓库的二开集成分支。
+- 官方镜像分支不得承载任何二开提交。本仓库官方默认分支实际名为 `main`；
+  如果本地或托管环境使用 `master` 这一名称，适用完全相同的规则。该分支必须与
+  `upstream/main` 保持同一提交，不得把 feature 或 `develop` 合入其中。
+- 功能分支从最新 `develop` 创建，验证完成后只合回 `develop`。同步官方代码时，
+  先让官方镜像分支快进到 `upstream/main`，再通过干净分支或 worktree 把官方更新
+  合入 `develop`。
+- `origin` 是唯一允许写入的个人仓库 remote；`upstream` 只读，并保持 push URL 为
+  `no_push`。
+- Trellis task 采用显式启用：没有活动 task 且用户没有明确要求“使用 Trellis”或
+  “创建 Trellis task”时，直接完成工作，不创建 task，也不得询问是否创建。
+- 用户明确要求 Trellis，或当前会话已经绑定活动 task 时，才进入对应 Trellis
+  规划、实施和收尾流程。
+
+## 架构改动说明门禁（必须）
+
+Hermes 涉及架构调整、跨模块调用、配置迁移、兼容层、UI 到后端链路、
+调度器或 worker 生命周期的改动时，**先说明、后实现**。如果开发者尚未理解
+当前架构，不能根据目标字段或局部代码直接修改。
+
+### 实现前必须说明当前情况
+
+开始写代码前，必须基于真实代码、配置、测试和运行态证据说明：
+
+1. 改动范围、用户目标与明确非目标。
+2. 当前入口、数据所有者、磁盘存储位置、运行时模型和下游消费者。
+3. 当前读取优先级、fallback、兼容字段、迁移逻辑和错误处理。
+4. 当前问题发生在哪一层、哪条真实调用路径、对应代码位置和复现证据。
+5. 该行为是缺陷、历史兼容还是 intentional design；未确认设计意图前不得删除。
+
+不得把以下概念混为一谈：
+
+- 磁盘上的 canonical 配置字段。
+- API 或内部方法返回的标准运行时结构。
+- 为旧调用方保留的兼容别名。
+- 只被保留但当前没有消费者的自由元数据。
+
+### 改动前后必须有双视角时序图
+
+每次改动固定交付四张时序图：
+
+1. 改动前：用户视角时序图。
+2. 改动前：方法调用视角时序图。
+3. 改动后：用户视角时序图。
+4. 改动后：方法调用视角时序图。
+
+用户视角从 UI 点击、CLI 命令或消息操作开始，展示请求、进度、成功、失败和
+最终可见结果，不展开无关内部函数。方法调用视角使用真实 endpoint、方法、
+配置读取、持久化、下游消费者和异常/兼容分支，不得用抽象模块名掩盖实际调用。
+
+方案未经用户确认，不得进入实现。实现完成后必须按真实落地代码重画“改动后”
+两张图；如果计划图与实际图不一致，先解释偏差，再决定修代码还是修方案。
+
+### 时序图绘制方式
+
+时序图必须像真实交互一样从上到下表达时间顺序，参与者使用明确的生命线，消息
+箭头标出实际操作、方法或返回值。建议使用 `autonumber` 显示步骤顺序；需要强调
+处理期间时，可使用 `activate` / `deactivate` 表示激活区间。
+
+组合片段只在真实行为存在时使用，不能根据示例图片臆造业务语义：
+
+- `loop`：真实存在重复调用、轮询或逐项处理时使用，并写清实际循环条件。
+- `alt`：真实存在成功/失败、命中/fallback 等互斥分支时使用。
+- `opt`：真实存在可选步骤时使用。
+- `par`：真实存在并发调用时使用；串行调用不得画成并发。
+
+用户视角模板：
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor User as 用户
+    participant UI as UI
+    participant API as API
+    participant Backend as 后端服务
+
+    User->>UI: 点击或提交操作
+    activate UI
+    UI->>API: 发送请求
+    activate API
+    API->>Backend: 执行业务操作
+    activate Backend
+    Backend-->>API: 返回处理结果
+    deactivate Backend
+    API-->>UI: 返回响应
+    deactivate API
+
+    alt 操作成功
+        UI-->>User: 展示成功状态和结果
+    else 操作失败
+        UI-->>User: 展示错误原因和恢复入口
+    end
+    deactivate UI
+```
+
+方法调用视角模板：
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Endpoint as endpoint()
+    participant Service as service_method()
+    participant Store as repository/config
+    participant Consumer as downstream_consumer()
+
+    Endpoint->>Service: service_method(input)
+    activate Service
+    Service->>Store: read_or_write(data)
+    activate Store
+    Store-->>Service: persisted_or_loaded
+    deactivate Store
+
+    alt 主路径
+        Service->>Consumer: consume(normalized_data)
+        Consumer-->>Service: result
+    else 兼容或错误分支
+        Service->>Service: fallback_or_error_handling()
+    end
+    Service-->>Endpoint: response
+    deactivate Service
+```
+
+### 前后对照与完成标准
+
+方案说明至少包含下表，不能只写“重构”或“迁移”：
+
+| 维度 | 改动前 | 改动后 |
+|---|---|---|
+| 用户入口与可见行为 | 当前 UI/CLI/消息行为 | 目标行为及错误反馈 |
+| canonical 存储 | 当前文件、字段和所有者 | 新文件、字段和迁移策略 |
+| 运行时模型 | 当前标准结构与兼容别名 | 新结构及兼容期 |
+| 调用顺序 | 当前用户/方法时序图 | 目标用户/方法时序图 |
+| 循环与分支 | 当前真实 `loop`/`alt`/`opt`/`par` 行为 | 目标交互及边界 |
+| 消费者 | 当前 API、调度器、worker、UI | 新消费者及删除项 |
+| 验证与回滚 | 当前基线和复现证据 | 测试、运行态证据和回滚点 |
+
+流程图继续用于状态迁移（例如 `triage → todo → ready → running → done`），
+静态架构图继续用于模块边界和长期依赖；执行顺序和跨模块交互统一使用双视角
+时序图。最终交付必须说明未验证项、遗留兼容代码及其删除条件。
+
 ## Contribution Rubric — What We Want / What We Don't
 
 This is the project's intent layer. Use it two ways:
@@ -220,6 +363,28 @@ source .venv/bin/activate   # or: source venv/bin/activate
 `scripts/run_tests.sh` probes `.venv` first, then `venv`, then
 `$HOME/.hermes/hermes-agent/venv` (for worktrees that share a venv with the
 main checkout).
+
+## Trellis Skill Lookup
+
+When a workflow breadcrumb names a Trellis skill such as `trellis-brainstorm`,
+do not assume it lives in an OpenAI runtime plugin cache. In this repository,
+project-local Trellis skills are installed under:
+
+```bash
+.agents/skills/<skill-name>/SKILL.md
+```
+
+Preferred lookup order before declaring a Trellis skill missing:
+
+1. Check the project-local path, for example
+   `.agents/skills/trellis-brainstorm/SKILL.md`.
+2. Check project Codex skills under `.codex/skills/` if present.
+3. Check user skills under `~/.agents/skills/` and `~/.codex/skills/`.
+4. Only then check plugin caches such as
+   `~/.codex/plugins/cache/openai-primary-runtime/`.
+
+If a lookup fails in one root, report it as a path/root mismatch, not as
+"the skill is missing", until the other roots have also been checked.
 
 ## Project Structure
 
@@ -1097,6 +1262,8 @@ kanban task.
   `unlink`, `comment`, `complete`, `block`, `unblock`, `archive`,
   `tail`, plus less-commonly-used `watch`, `stats`, `runs`, `log`,
   `assignees`, `heartbeat`, `notify-*`, `dispatch`, `daemon`, `gc`.
+- **Dashboard:** 开发验收打开 Kanban 页面时运行 `hermes-dev dashboard`，
+  再从 dashboard 左侧进入 `KANBAN` 插件页。
 - **Worker/orchestrator toolset:** `tools/kanban_tools.py` exposes
   `kanban_show`, `kanban_complete`, `kanban_block`, `kanban_heartbeat`,
   `kanban_comment`, `kanban_create`, `kanban_link`; profiles that

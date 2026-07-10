@@ -28,7 +28,7 @@ import stat
 import subprocess
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import List, Optional, Tuple
 
@@ -650,6 +650,18 @@ class ProfileInfo:
     # surfaces a "review" badge in this case so the user can edit or
     # accept.
     description_auto: bool = False
+    # Profile metadata used by Kanban routing. It names the default agent
+    # adapter used when no explicit Kanban lane route exists.
+    agent_adapter_policy: dict = field(default_factory=dict)
+
+    @property
+    def worker_policy(self) -> dict:
+        """Backward-compatible alias for older callers."""
+        return _agent_adapter_policy_to_worker_policy(self.agent_adapter_policy)
+
+    @worker_policy.setter
+    def worker_policy(self, value: object) -> None:
+        self.agent_adapter_policy = _normalize_agent_adapter_policy(value)
 
 
 def _read_distribution_meta(profile_dir: Path) -> tuple:
@@ -812,29 +824,260 @@ def _profile_yaml_path(profile_dir: Path) -> Path:
     return profile_dir / "profile.yaml"
 
 
-def read_profile_meta(profile_dir: Path) -> dict:
-    """Read ``<profile_dir>/profile.yaml`` and return a dict.
+def _profile_config_path(profile_dir: Path) -> Path:
+    return profile_dir / "config.yaml"
 
-    Returns ``{"description": "", "description_auto": False}`` when the
-    file is missing or unreadable. Never raises — a corrupt
-    profile.yaml on an unrelated profile must not break
+
+_DEFAULT_AGENT_ADAPTER_POLICY = {
+    "primary_agent_adapter": "hermes",
+    "preferred_external_agent_adapters": [],
+    "external_agent_adapter_usage": "",
+}
+
+
+def _normalize_agent_adapter_policy(value: object) -> dict:
+    """Return the stable agent-adapter policy payload exposed to callers."""
+    data = value if isinstance(value, dict) else {}
+    primary = str(
+        data.get("primary_agent_adapter")
+        or data.get("primary_worker")
+        or data.get("primary")
+        or _DEFAULT_AGENT_ADAPTER_POLICY["primary_agent_adapter"]
+    ).strip()
+    if not primary:
+        primary = _DEFAULT_AGENT_ADAPTER_POLICY["primary_agent_adapter"]
+
+    preferred_raw = (
+        data.get("preferred_external_agent_adapters")
+        if "preferred_external_agent_adapters" in data
+        else (
+            data.get("preferred_external_workers")
+            if "preferred_external_workers" in data
+            else data.get("preferred")
+        )
+    )
+    if isinstance(preferred_raw, str):
+        preferred_iter = preferred_raw.split(",")
+    elif isinstance(preferred_raw, (list, tuple, set)):
+        preferred_iter = preferred_raw
+    else:
+        preferred_iter = []
+    preferred = []
+    for item in preferred_iter:
+        text = str(item or "").strip()
+        if text:
+            preferred.append(text)
+
+    usage = str(
+        data.get("external_agent_adapter_usage")
+        if "external_agent_adapter_usage" in data
+        else (
+            data.get("external_worker_usage")
+            if "external_worker_usage" in data
+            else data.get("notes") or ""
+        )
+    ).strip()
+    return {
+        "primary_agent_adapter": primary,
+        "preferred_external_agent_adapters": preferred,
+        "external_agent_adapter_usage": usage,
+    }
+
+
+def _agent_adapter_policy_to_worker_policy(value: object) -> dict:
+    """Return the legacy worker-policy shape for compatibility callers."""
+    policy = _normalize_agent_adapter_policy(value)
+    return {
+        "primary_worker": policy["primary_agent_adapter"],
+        "preferred_external_workers": list(policy["preferred_external_agent_adapters"]),
+        "external_worker_usage": policy["external_agent_adapter_usage"],
+    }
+
+
+def _agent_adapter_policy_patch(value: object) -> dict:
+    """Translate only explicitly supplied policy fields to canonical keys.
+
+    Compatibility PATCH payloads use legacy names such as ``primary_worker``.
+    Merging those raw keys beside an existing ``primary_agent_adapter`` leaves
+    the canonical value winning during normalization.  A sparse canonical
+    patch both gives the legacy value the intended precedence and preserves
+    omitted preferred/usage fields.
+    """
+    data = value if isinstance(value, dict) else {}
+    normalized = _normalize_agent_adapter_policy(data)
+    patch: dict = {}
+    if any(key in data for key in ("primary_agent_adapter", "primary_worker", "primary")):
+        patch["primary_agent_adapter"] = normalized["primary_agent_adapter"]
+    if any(
+        key in data
+        for key in ("preferred_external_agent_adapters", "preferred_external_workers", "preferred")
+    ):
+        patch["preferred_external_agent_adapters"] = normalized[
+            "preferred_external_agent_adapters"
+        ]
+    if any(
+        key in data
+        for key in ("external_agent_adapter_usage", "external_worker_usage", "notes")
+    ):
+        patch["external_agent_adapter_usage"] = normalized["external_agent_adapter_usage"]
+    return patch
+
+
+def _normalize_worker_policy(value: object) -> dict:
+    """Backward-compatible legacy policy normalizer."""
+    return _agent_adapter_policy_to_worker_policy(value)
+
+
+def _normalize_profile_meta(data: object) -> dict:
+    """Normalize raw ``profile.yaml`` data to the public metadata contract."""
+    raw = data if isinstance(data, dict) else {}
+    policy = _normalize_agent_adapter_policy({})
+    if isinstance(raw.get("agent_adapter_policy"), dict) or isinstance(raw.get("worker_policy"), dict):
+        policy = _normalize_agent_adapter_policy(
+            raw.get("agent_adapter_policy")
+            if isinstance(raw.get("agent_adapter_policy"), dict)
+            else raw.get("worker_policy")
+        )
+    return {
+        "description": str(raw.get("description") or "").strip(),
+        "description_auto": bool(raw.get("description_auto", False)),
+        "agent_adapter_policy": policy,
+        "worker_policy": _agent_adapter_policy_to_worker_policy(policy),
+    }
+
+
+def _read_profile_yaml_meta(profile_dir: Path) -> dict:
+    """Read ``<profile_dir>/profile.yaml`` metadata only.
+
+    Returns normalized defaults when the file is missing or unreadable. Never
+    raises — a corrupt profile.yaml on an unrelated profile must not break
     ``hermes profile list``.
     """
     path = _profile_yaml_path(profile_dir)
     if not path.is_file():
-        return {"description": "", "description_auto": False}
+        return _normalize_profile_meta({})
     try:
         import yaml
         with open(path, "r", encoding="utf-8") as f:
             data = yaml.safe_load(f) or {}
     except Exception:
-        return {"description": "", "description_auto": False}
-    if not isinstance(data, dict):
-        return {"description": "", "description_auto": False}
-    return {
-        "description": str(data.get("description") or "").strip(),
-        "description_auto": bool(data.get("description_auto", False)),
-    }
+        return _normalize_profile_meta({})
+    return _normalize_profile_meta(data)
+
+
+def _read_raw_profile_config(profile_dir: Path) -> dict:
+    path = _profile_config_path(profile_dir)
+    if not path.is_file():
+        return {}
+    try:
+        import yaml
+        with open(path, "r", encoding="utf-8") as f:
+            data = yaml.safe_load(f) or {}
+    except Exception:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _canonical_config_agent_adapter_policy(policy: object) -> dict:
+    normalized = _normalize_agent_adapter_policy(policy)
+    out: dict = {"primary": normalized["primary_agent_adapter"]}
+    if normalized["preferred_external_agent_adapters"]:
+        out["preferred"] = list(normalized["preferred_external_agent_adapters"])
+    if normalized["external_agent_adapter_usage"]:
+        out["notes"] = normalized["external_agent_adapter_usage"]
+    return out
+
+
+def read_profile_agent_adapter_policy_source(profile_dir: Path) -> tuple[dict, str]:
+    """Read the profile's Kanban agent adapter policy and its source.
+
+    Canonical storage is ``config.yaml`` under ``kanban.agent_adapter``.
+    ``profile.yaml`` policy keys are legacy compatibility input only.
+    """
+    cfg = _read_raw_profile_config(profile_dir)
+    kanban_cfg = cfg.get("kanban") if isinstance(cfg, dict) else None
+    if isinstance(kanban_cfg, dict) and isinstance(kanban_cfg.get("agent_adapter"), dict):
+        return _normalize_agent_adapter_policy(kanban_cfg.get("agent_adapter")), "profile_config"
+
+    raw_meta = {}
+    path = _profile_yaml_path(profile_dir)
+    if path.is_file():
+        try:
+            import yaml
+            with open(path, "r", encoding="utf-8") as f:
+                loaded = yaml.safe_load(f) or {}
+            if isinstance(loaded, dict):
+                raw_meta = loaded
+        except Exception:
+            raw_meta = {}
+    if isinstance(raw_meta.get("agent_adapter_policy"), dict) or isinstance(raw_meta.get("worker_policy"), dict):
+        return (
+            _normalize_agent_adapter_policy(
+                raw_meta.get("agent_adapter_policy")
+                if isinstance(raw_meta.get("agent_adapter_policy"), dict)
+                else raw_meta.get("worker_policy")
+            ),
+            "profile_policy_legacy",
+        )
+    return _normalize_agent_adapter_policy({}), "profile_default"
+
+
+def read_profile_agent_adapter_policy(profile_dir: Path) -> dict:
+    policy, _source = read_profile_agent_adapter_policy_source(profile_dir)
+    return policy
+
+
+def write_profile_agent_adapter_policy(
+    profile_dir: Path,
+    *,
+    agent_adapter_policy: Optional[dict] = None,
+    worker_policy: Optional[dict] = None,
+) -> None:
+    """Persist the Kanban agent adapter policy to profile ``config.yaml``."""
+    if not profile_dir.is_dir():
+        raise FileNotFoundError(f"profile directory does not exist: {profile_dir}")
+    import yaml
+
+    cfg_path = _profile_config_path(profile_dir)
+    cfg: dict = {}
+    if cfg_path.is_file():
+        try:
+            with open(cfg_path, "r", encoding="utf-8") as f:
+                loaded = yaml.safe_load(f) or {}
+            if isinstance(loaded, dict):
+                cfg = loaded
+        except Exception:
+            cfg = {}
+
+    current_policy = read_profile_agent_adapter_policy(profile_dir)
+    merged_policy = dict(current_policy)
+    if worker_policy is not None:
+        merged_policy.update(_agent_adapter_policy_patch(worker_policy))
+    if agent_adapter_policy is not None:
+        merged_policy.update(_agent_adapter_policy_patch(agent_adapter_policy))
+
+    kanban_cfg = cfg.setdefault("kanban", {})
+    if not isinstance(kanban_cfg, dict):
+        kanban_cfg = {}
+        cfg["kanban"] = kanban_cfg
+    kanban_cfg["agent_adapter"] = _canonical_config_agent_adapter_policy(merged_policy)
+    with open(cfg_path, "w", encoding="utf-8") as f:
+        yaml.safe_dump(
+            cfg,
+            f,
+            sort_keys=False,
+            default_flow_style=False,
+            allow_unicode=True,
+        )
+
+
+def read_profile_meta(profile_dir: Path) -> dict:
+    """Read profile metadata and attach the canonical Kanban adapter policy."""
+    meta = _read_profile_yaml_meta(profile_dir)
+    policy = read_profile_agent_adapter_policy(profile_dir)
+    meta["agent_adapter_policy"] = policy
+    meta["worker_policy"] = _agent_adapter_policy_to_worker_policy(policy)
+    return meta
 
 
 def write_profile_meta(
@@ -842,6 +1085,8 @@ def write_profile_meta(
     *,
     description: Optional[str] = None,
     description_auto: Optional[bool] = None,
+    agent_adapter_policy: Optional[dict] = None,
+    worker_policy: Optional[dict] = None,
 ) -> None:
     """Update ``<profile_dir>/profile.yaml`` in place.
 
@@ -862,12 +1107,32 @@ def write_profile_meta(
                 existing = loaded
         except Exception:
             existing = {}
+    _policy, policy_source = read_profile_agent_adapter_policy_source(profile_dir)
+    existing.pop("role_type", None)
     if description is not None:
         existing["description"] = description.strip()
     if description_auto is not None:
         existing["description_auto"] = bool(description_auto)
+    existing.pop("agent_adapter_policy", None)
+    existing.pop("worker_policy", None)
+    if (
+        agent_adapter_policy is not None
+        or worker_policy is not None
+        or policy_source == "profile_policy_legacy"
+    ):
+        write_profile_agent_adapter_policy(
+            profile_dir,
+            agent_adapter_policy=agent_adapter_policy,
+            worker_policy=worker_policy,
+        )
     with open(path, "w", encoding="utf-8") as f:
-        yaml.safe_dump(existing, f, sort_keys=False, default_flow_style=False)
+        yaml.safe_dump(
+            existing,
+            f,
+            sort_keys=False,
+            default_flow_style=False,
+            allow_unicode=True,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -899,6 +1164,10 @@ def list_profiles() -> List[ProfileInfo]:
             distribution_source=dist_source,
             description=meta.get("description", ""),
             description_auto=meta.get("description_auto", False),
+            agent_adapter_policy=meta.get(
+                "agent_adapter_policy",
+                _normalize_agent_adapter_policy({}),
+            ),
         ))
 
     # Named profiles
@@ -941,6 +1210,10 @@ def list_profiles() -> List[ProfileInfo]:
                 distribution_source=dist_source,
                 description=meta.get("description", ""),
                 description_auto=meta.get("description_auto", False),
+                agent_adapter_policy=meta.get(
+                    "agent_adapter_policy",
+                    _normalize_agent_adapter_policy({}),
+                ),
             ))
 
     return profiles

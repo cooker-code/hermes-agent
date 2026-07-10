@@ -105,7 +105,7 @@
     todo: "Waiting on dependencies or unassigned",
     ready: "Dependencies satisfied; assign a profile to dispatch",
     running: "Claimed by a worker — in-flight",
-    blocked: "Worker asked for human input",
+    blocked: "Agent requested input",
     done: "Completed",
     archived: "Archived",
   };
@@ -525,9 +525,11 @@
 
     const [tenantFilter, setTenantFilter] = useState("");
     const [assigneeFilter, setAssigneeFilter] = useState("");
+    const [workerFilter, setWorkerFilter] = useState("");
+    const [dispatchPreview, setDispatchPreview] = useState(null);
     const [includeArchived, setIncludeArchived] = useState(false);
     const [search, setSearch] = useState("");
-    const [laneByProfile, setLaneByProfile] = useState(true);
+    const [groupByProfile, setGroupByProfile] = useState(true);
     const [configApplied, setConfigApplied] = useState(false);
 
     const [selectedTaskId, setSelectedTaskId] = useState(null);
@@ -556,7 +558,8 @@
           setConfig(c);
           if (!configApplied) {
             if (c.default_tenant) setTenantFilter(c.default_tenant);
-            if (typeof c.lane_by_profile === "boolean") setLaneByProfile(c.lane_by_profile);
+            if (typeof c.group_by_profile === "boolean") setGroupByProfile(c.group_by_profile);
+            else if (typeof c.lane_by_profile === "boolean") setGroupByProfile(c.lane_by_profile);
             if (typeof c.include_archived_by_default === "boolean") setIncludeArchived(c.include_archived_by_default);
             setConfigApplied(true);
           }
@@ -701,6 +704,7 @@
       const filterTask = function (t) {
         if (tenantFilter && t.tenant !== tenantFilter) return false;
         if (assigneeFilter && t.assignee !== assigneeFilter) return false;
+        if (workerFilter && (!t.route || (t.route.agent_adapter || t.route.worker) !== workerFilter)) return false;
         if (q) {
           const hay = `${t.id} ${t.title || ""} ${t.body || ""} ${t.result || ""} ${t.latest_summary || ""} ${t.assignee || ""} ${t.tenant || ""}`.toLowerCase();
           if (hay.indexOf(q) === -1) return false;
@@ -712,7 +716,7 @@
           return Object.assign({}, col, { tasks: col.tasks.filter(filterTask) });
         }),
       });
-    }, [boardData, tenantFilter, assigneeFilter, search]);
+    }, [boardData, tenantFilter, assigneeFilter, workerFilter, search]);
 
     // --- actions ------------------------------------------------------------
     const moveTask = useCallback(function (taskId, newStatus) {
@@ -954,6 +958,7 @@
       setSearch("");
       setTenantFilter("");
       setAssigneeFilter("");
+      setWorkerFilter("");
       setIncludeArchived(false);
       clearSelected();
     }, [board, clearSelected]);
@@ -1051,10 +1056,18 @@
           board: boardData,
           tenantFilter, setTenantFilter,
           assigneeFilter, setAssigneeFilter,
+          workerFilter, setWorkerFilter,
           includeArchived, setIncludeArchived,
-          laneByProfile, setLaneByProfile,
+          groupByProfile, setGroupByProfile,
           search, setSearch,
+          dispatchPreview,
+          onPreviewDispatch: function () {
+            SDK.fetchJSON(withBoard(`${API}/dispatch?dry_run=true&max=8`, board), { method: "POST" })
+              .then(function (data) { setDispatchPreview(data); })
+              .catch(function (e) { setError("Dispatch preview failed: " + String(e.message || e)); });
+          },
           onNudgeDispatch: function () {
+            setDispatchPreview(null);
             SDK.fetchJSON(withBoard(`${API}/dispatch?max=8`, board), { method: "POST" })
               .then(loadBoard)
               .catch(function (e) { setError(String(e.message || e)); });
@@ -1072,7 +1085,8 @@
         error ? h("div", { className: "text-xs text-destructive px-2" }, error) : null,
         h(BoardColumns, {
           board: filteredBoard,
-          laneByProfile,
+          profilePolicies: (boardData && boardData.profile_policies) || {},
+          groupByProfile,
           selectedIds,
           failedIds,
           draggingTaskId,
@@ -1091,6 +1105,7 @@
         selectedTaskId ? h(TaskDrawer, {
           taskId: selectedTaskId,
           boardSlug: board,
+          profilePolicies: (boardData && boardData.profile_policies) || {},
           onClose: function () { setSelectedTaskId(null); },
           onRefresh: loadBoard,
           renderMarkdown: renderMd,
@@ -1281,6 +1296,7 @@
   function DiagnosticCard(props) {
     const { t } = useI18n();
     const { diag, task, boardSlug, assignees, onRefresh } = props;
+    const profilePolicies = props.profilePolicies || {};
     const [busy, setBusy] = useState(false);
     const [msg, setMsg] = useState(null);
     const [copiedKey, setCopiedKey] = useState(null);
@@ -1382,6 +1398,9 @@
     const reassignAction = (diag.actions || []).find(function (a) {
       return a.kind === "reassign";
     });
+    const reassignOptions = profileAssigneeOptions(assignees, profilePolicies);
+    const reassignPolicyEntry = profilePolicyForAssignee(profilePolicies, reassignProfile);
+    const reassignAgentAdapterPolicy = reassignPolicyEntry ? reassignPolicyEntry.agent_adapter_policy : null;
 
     const sevClass = "hermes-kanban-diag--" + (diag.severity || "warning");
     return h("div", { className: cn("hermes-kanban-diag", sevClass) },
@@ -1419,7 +1438,9 @@
           )
         : null,
       // Inline reassign picker — only shown when the diagnostic offers
-      // a reassign action. Profile list comes from the board payload.
+      // a reassign action. Profile options combine current task assignees
+      // with installed profiles from the policy lookup so recovery can route
+      // to a profile that has not yet appeared on this board.
       reassignAction
         ? h("div", { className: "hermes-kanban-diag-reassign-row" },
             h("span", { className: "hermes-kanban-diag-reassign-label" },
@@ -1430,10 +1451,19 @@
               onChange: function (e) { setReassignProfile(e.target.value); },
             },
               h("option", { value: "" }, "(unassigned)"),
-              (assignees || []).map(function (a) {
-                return h("option", { key: a, value: a }, a);
+              reassignOptions.map(function (a) {
+                const policyEntry = profilePolicyForAssignee(profilePolicies, a);
+                return h("option", { key: a, value: a }, profileOptionLabel(a, policyEntry));
               }),
             ),
+            reassignAgentAdapterPolicy
+              ? h("span", {
+                  className: "text-[10px] text-muted-foreground",
+                  title: agentAdapterPolicyTitle(reassignPolicyEntry),
+                },
+                  "Selected profile routes to primary agent adapter: ",
+                  reassignAgentAdapterPolicy.primary_agent_adapter)
+              : null,
           )
         : null,
       h("div", { className: "hermes-kanban-diag-actions" },
@@ -1497,6 +1527,7 @@
                 task: props.task,
                 boardSlug: props.boardSlug,
                 assignees: props.assignees,
+                profilePolicies: props.profilePolicies || {},
                 onRefresh: props.onRefresh,
               });
             }),
@@ -1526,14 +1557,77 @@
   // ---------------------------------------------------------------------
   // OrchestrationPanel — collapsible settings panel for the kanban
   // orchestrator (orchestrator profile picker, default assignee picker,
-  // auto-decompose toggle, plus per-profile description editing with
-  // auto-generate). Backed by /orchestration + /profiles endpoints.
+  // auto-decompose toggle, profile routing, and agent adapter visibility).
+  // Profile descriptions are read-only here; only primary agent adapter is
+  // editable because it affects Kanban routing fallback.
   // ---------------------------------------------------------------------
+
+  const DEFAULT_AGENT_ADAPTER_POLICY = {
+    primary_agent_adapter: "hermes",
+    preferred_external_agent_adapters: [],
+    external_agent_adapter_usage: "",
+  };
+  const PROFILE_POLICY_GRID = "minmax(220px,1.6fr) minmax(140px,.8fr) minmax(78px,.4fr)";
+
+  function normalizedAgentAdapterPolicy(raw) {
+    const data = raw && typeof raw === "object" ? raw : {};
+    const preferredRaw = data.preferred_external_agent_adapters || data.preferred_external_workers;
+    let preferred = [];
+    if (Array.isArray(preferredRaw)) {
+      preferred = preferredRaw.map(function (x) { return String(x || "").trim(); }).filter(Boolean);
+    } else if (typeof preferredRaw === "string") {
+      preferred = preferredRaw.split(",").map(function (x) { return x.trim(); }).filter(Boolean);
+    }
+    return {
+      primary_agent_adapter: String(data.primary_agent_adapter || data.primary_worker || DEFAULT_AGENT_ADAPTER_POLICY.primary_agent_adapter).trim() || DEFAULT_AGENT_ADAPTER_POLICY.primary_agent_adapter,
+      preferred_external_agent_adapters: preferred,
+      external_agent_adapter_usage: String(data.external_agent_adapter_usage || data.external_worker_usage || "").trim(),
+    };
+  }
+
+  function profilePolicyForAssignee(profilePolicies, assignee) {
+    if (!assignee || !profilePolicies) return null;
+    const entry = profilePolicies[assignee];
+    if (!entry) return null;
+    return {
+      agent_adapter_policy: normalizedAgentAdapterPolicy(entry.agent_adapter_policy || entry.worker_policy),
+    };
+  }
+
+  function profileAssigneeOptions(assignees, profilePolicies) {
+    const seen = new Set();
+    const out = [];
+    function add(name) {
+      const v = String(name || "").trim();
+      if (!v || seen.has(v)) return;
+      seen.add(v);
+      out.push(v);
+    }
+    (assignees || []).forEach(add);
+    Object.keys(profilePolicies || {}).sort().forEach(add);
+    return out;
+  }
+
+  function profileOptionLabel(profileName, policyEntry) {
+    if (!policyEntry) return profileName;
+    const policy = normalizedAgentAdapterPolicy(policyEntry.agent_adapter_policy || policyEntry.worker_policy);
+    return profileName + " (agent adapter: " + policy.primary_agent_adapter + ")";
+  }
+
+  function agentAdapterPolicyTitle(policyEntry) {
+    if (!policyEntry) return "";
+    const policy = normalizedAgentAdapterPolicy(policyEntry.agent_adapter_policy || policyEntry.worker_policy);
+    const bits = [
+      "Primary agent adapter: " + policy.primary_agent_adapter,
+    ];
+    return bits.join(" · ");
+  }
 
   function OrchestrationPanel() {
     const [expanded, setExpanded] = useState(false);
     const [settings, setSettings] = useState(null);
     const [profiles, setProfiles] = useState([]);
+    const [agentAdapters, setAgentAdapters] = useState([]);
     const [busy, setBusy] = useState({});
     const [msg, setMsg] = useState(null);
 
@@ -1541,9 +1635,11 @@
       Promise.all([
         SDK.fetchJSON(`${API}/orchestration`),
         SDK.fetchJSON(`${API}/profiles`),
+        SDK.fetchJSON(`${API}/agent-adapters`),
       ]).then(function (results) {
         setSettings(results[0] || null);
         setProfiles((results[1] && results[1].profiles) || []);
+        setAgentAdapters((results[2] && results[2].agent_adapters) || []);
         setMsg(null);
       }).catch(function (err) {
         setMsg({ ok: false, text: "Failed to load: " + (err.message || String(err)) });
@@ -1571,17 +1667,17 @@
       });
     };
 
-    const saveProfileDescription = function (name, description) {
+    const saveProfileRouting = function (name, payload) {
       setBusy(function (b) { return Object.assign({}, b, { [name]: "save" }); });
       return SDK.fetchJSON(`${API}/profiles/${encodeURIComponent(name)}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ description: description }),
+        body: JSON.stringify(payload || {}),
       }).then(function () {
         loadAll();
-        setMsg({ ok: true, text: `Description saved for ${name}.` });
+        setMsg({ ok: true, text: `Profile agent adapter policy saved for ${name}.` });
       }).catch(function (err) {
-        setMsg({ ok: false, text: "Save failed: " + (err.message || String(err)) });
+        setMsg({ ok: false, text: "Profile agent adapter policy save failed: " + (err.message || String(err)) });
       }).then(function () {
         setBusy(function (b) {
           const next = Object.assign({}, b); delete next[name]; return next;
@@ -1589,27 +1685,20 @@
       });
     };
 
-    const autoGenerateDescription = function (name, overwrite) {
-      setBusy(function (b) { return Object.assign({}, b, { [name]: "auto" }); });
-      return SDK.fetchJSON(`${API}/profiles/${encodeURIComponent(name)}/describe-auto`, {
-        method: "POST",
+    const saveAgentAdapters = function (agentAdapterConfig) {
+      setBusy(function (b) { return Object.assign({}, b, { agentAdapters: "save" }); });
+      return SDK.fetchJSON(`${API}/agent-adapters`, {
+        method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ overwrite: !!overwrite }),
+        body: JSON.stringify({ agent_adapters: agentAdapterConfig || {} }),
       }).then(function (res) {
-        if (res && res.ok) {
-          loadAll();
-          setMsg({ ok: true, text: `Auto-generated description for ${name}.` });
-        } else {
-          setMsg({
-            ok: false,
-            text: "Auto-generate failed: " + ((res && res.reason) || "unknown error"),
-          });
-        }
+        setAgentAdapters((res && res.agent_adapters) || []);
+        setMsg({ ok: true, text: "Agent adapter settings saved." });
       }).catch(function (err) {
-        setMsg({ ok: false, text: "Auto-generate failed: " + (err.message || String(err)) });
+        setMsg({ ok: false, text: "Agent adapter save failed: " + (err.message || String(err)) });
       }).then(function () {
         setBusy(function (b) {
-          const next = Object.assign({}, b); delete next[name]; return next;
+          const next = Object.assign({}, b); delete next.agentAdapters; return next;
         });
       });
     };
@@ -1737,69 +1826,352 @@
 
         h("div", { className: "border-t pt-3" },
           h(Label, { className: "text-xs text-muted-foreground" },
-            "Profile descriptions"),
+            "Profile routing"),
           h("div", { className: "text-[10px] text-muted-foreground pb-2" },
-            "Descriptions guide the decomposer's routing. Click ⚗ to auto-generate, or edit and save."),
+            "Description is read-only and maintained in MultiAGENT config. Primary agent adapter is saved to the profile config.yaml under kanban.agent_adapter."),
           profiles.length === 0
             ? h("div", { className: "text-xs text-muted-foreground" }, "No profiles installed.")
-            : h("div", { className: "flex flex-col gap-2" },
+            : h("div", { className: "flex flex-col gap-1" },
+                h("div", {
+                  className: "text-[10px] uppercase tracking-wider text-muted-foreground",
+                  style: {
+                    display: "grid",
+                    gridTemplateColumns: PROFILE_POLICY_GRID,
+                    gap: "8px",
+                    alignItems: "end",
+                  },
+                },
+                  h("span", { title: "Profile name and read-only description. Hover profile description to see the full text." },
+                    "Profile / description"),
+                  h("span", { title: "Agent adapter used by Kanban dispatcher for tasks assigned to this profile. Options come from Agent adapter catalog." },
+                    "Primary agent adapter"),
+                  h("span", null, "Action"),
+                ),
                 profiles.map(function (p) {
-                  return h(ProfileDescriptionRow, {
+                  return h(ProfileAgentAdapterPolicyRow, {
                     key: p.name,
                     profile: p,
+                    agentAdapters: agentAdapters,
                     busy: busy[p.name] || null,
-                    onSave: saveProfileDescription,
-                    onAuto: autoGenerateDescription,
+                    onSave: saveProfileRouting,
                   });
                 }),
               ),
+        ),
+        h("div", { className: "border-t pt-3" },
+          h(Label, { className: "text-xs text-muted-foreground" }, "Agent adapters"),
+          h("div", { className: "text-[10px] text-muted-foreground pb-2" },
+            "Flow: task assignee selects a profile; profile config selects the agent adapter; dispatcher checks Mode and Enabled; auto dispatch uses Command and Argv template to start the process; Model tuning is passed through argv/env to that agent."),
+          h(AgentAdaptersSection, {
+            agentAdapters: agentAdapters,
+            busy: busy.agentAdapters,
+            onSave: saveAgentAdapters,
+          }),
         ),
       ),
     );
   }
 
-  function ProfileDescriptionRow(props) {
+  function ProfileAgentAdapterPolicyRow(props) {
     const p = props.profile;
-    const [draft, setDraft] = useState(p.description || "");
+    const agentAdapters = props.agentAdapters || [];
+    const adapterIds = agentAdapters.map(function (a) { return a.id; }).filter(Boolean);
+    const adapterById = agentAdapters.reduce(function (acc, adapter) {
+      if (adapter && adapter.id) acc[adapter.id] = adapter;
+      return acc;
+    }, {});
+    const workerOptions = Array.from(new Set(adapterIds)).filter(Boolean);
+    const initialPolicy = normalizedAgentAdapterPolicy(p.agent_adapter_policy || p.worker_policy);
+    const [primaryAgentAdapter, setPrimaryAgentAdapter] = useState(initialPolicy.primary_agent_adapter);
     const busy = props.busy;
-    // Re-sync the local draft if the server-side description changes (e.g.
-    // after auto-generate). Cheap because re-runs only happen on prop change.
-    useEffect(function () {
-      setDraft(p.description || "");
-    }, [p.description]);
 
-    const tag = p.description_auto && p.description ? " [auto, review]" : "";
-    return h("div", { className: "flex flex-col gap-1 border-l-2 pl-2",
-      style: { borderColor: p.description ? "#888" : "#cc6" } },
-      h("div", { className: "flex items-center gap-2 text-xs" },
-        h("span", { className: "font-medium" }, p.name),
-        p.is_default ? h("span", { className: "text-[10px] text-muted-foreground" }, "(default)") : null,
-        p.description_auto && p.description
-          ? h("span", { className: "text-[10px] text-yellow-600" }, "auto — review")
-          : null,
-        !p.description
-          ? h("span", { className: "text-[10px] text-yellow-600" }, "⚠ no description")
-          : null,
+    useEffect(function () {
+      const nextPolicy = normalizedAgentAdapterPolicy(p.agent_adapter_policy || p.worker_policy);
+      setPrimaryAgentAdapter(nextPolicy.primary_agent_adapter);
+    }, [p.agent_adapter_policy, p.worker_policy]);
+
+    const currentPolicy = normalizedAgentAdapterPolicy(p.agent_adapter_policy || p.worker_policy);
+    const changed = primaryAgentAdapter !== currentPolicy.primary_agent_adapter;
+    const save = function () {
+      props.onSave(p.name, {
+        agent_adapter_policy: {
+          primary_agent_adapter: primaryAgentAdapter,
+        },
+      });
+    };
+    const profileTitle = [
+      "Description is read-only in Kanban.",
+      "Edit it in MultiAGENT config / profile settings.",
+      p.description || "No description set.",
+    ].join(" ");
+    return h("div", {
+      className: "text-xs",
+      style: {
+        display: "grid",
+        gridTemplateColumns: PROFILE_POLICY_GRID,
+        gap: "8px",
+        alignItems: "center",
+        border: "1px solid var(--border)",
+        padding: "8px",
+      },
+    },
+      h("div", { className: "min-w-0", title: profileTitle },
+        h("div", { className: "flex items-center gap-2" },
+          h("span", { className: "font-medium truncate" }, p.name),
+          p.is_default ? h("span", { className: "text-[10px] text-muted-foreground" }, "(default)") : null,
+          p.description_auto && p.description
+            ? h("span", { className: "text-[10px] text-yellow-600" }, "auto-review")
+            : null,
+          !p.description
+            ? h("span", { className: "text-[10px] text-yellow-600" }, "no description")
+            : null,
+        ),
+        h("div", { className: "truncate text-[11px] text-muted-foreground" },
+          p.description || "No description set. Edit in MultiAGENT config."),
       ),
-      h("div", { className: "flex items-center gap-2" },
-        h(Input, {
-          value: draft,
-          onChange: function (e) { setDraft(e.target.value); },
-          placeholder: "What is this profile good at?",
-          className: "h-7 text-xs flex-1",
-        }),
+      h("label", {
+        className: "flex flex-col gap-1 text-[10px] text-muted-foreground",
+        title: "Agent adapter used by Kanban dispatcher for tasks assigned to this profile. Options come from Agent adapter catalog.",
+      },
+        h(Select, Object.assign({
+          value: primaryAgentAdapter,
+          className: "h-7 text-xs",
+        }, selectChangeHandler(function (v) { setPrimaryAgentAdapter(v || workerOptions[0] || ""); })),
+          workerOptions.map(function (value) {
+            const adapter = adapterById[value] || {};
+            const label = adapter.display_name && adapter.display_name !== value
+              ? value + " · " + adapter.display_name
+              : value;
+            return h(SelectOption, { key: value, value: value }, label);
+          }),
+        ),
+      ),
+      h(Button, {
+        onClick: save,
+        size: "sm",
+        disabled: !!busy || !changed || !workerOptions.length,
+        title: "Save primary agent adapter. Description is not changed here.",
+      }, busy === "save" ? "Saving..." : "Save"),
+    );
+  }
+
+  function stringifyAdapterArgvTemplate(raw) {
+    if (Array.isArray(raw)) return JSON.stringify(raw);
+    if (raw === undefined || raw === null) return "";
+    return String(raw);
+  }
+
+  function agentAdapterDraftsFromCatalog(adapters) {
+    return (adapters || []).reduce(function (acc, adapter) {
+      const cfg = adapter.config || {};
+      acc[adapter.id] = {
+        enabled: !!adapter.enabled,
+        command: String(cfg.command || ""),
+        argv_template: stringifyAdapterArgvTemplate(cfg.argv_template),
+        context_window: cfg.context_window ? String(cfg.context_window) : "",
+        reasoning_effort: String(cfg.reasoning_effort || ""),
+      };
+      return acc;
+    }, {});
+  }
+
+  function parseAdapterArgvTemplate(text, adapterId) {
+    const trimmed = String(text || "").trim();
+    if (!trimmed) return null;
+    let parsed;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch (err) {
+      throw new Error(adapterId + " argv template must be a JSON array.");
+    }
+    if (!Array.isArray(parsed)) {
+      throw new Error(adapterId + " argv template must be a JSON array.");
+    }
+    const out = parsed.map(function (part) { return String(part); }).filter(Boolean);
+    if (!out.length) {
+      throw new Error(adapterId + " argv template cannot be empty.");
+    }
+    return out;
+  }
+
+  function AgentAdaptersSection(props) {
+    const adapters = props.agentAdapters || [];
+    const [drafts, setDrafts] = useState(agentAdapterDraftsFromCatalog(adapters));
+    const [error, setError] = useState("");
+
+    useEffect(function () {
+      setDrafts(agentAdapterDraftsFromCatalog(adapters));
+      setError("");
+    }, [adapters]);
+
+    const updateDraft = function (adapterId, patch) {
+      setDrafts(function (current) {
+        const next = Object.assign({}, current);
+        next[adapterId] = Object.assign({}, next[adapterId] || {}, patch);
+        return next;
+      });
+    };
+
+    const save = function () {
+      const payload = {};
+      try {
+        adapters.forEach(function (adapter) {
+          const draft = drafts[adapter.id] || {};
+          const cfg = {};
+          if (!!draft.enabled !== !!adapter.enabled_by_default) {
+            cfg.enabled = !!draft.enabled;
+          }
+          const command = String(draft.command || "").trim();
+          if (command) cfg.command = command;
+          const argvTemplate = parseAdapterArgvTemplate(draft.argv_template, adapter.id);
+          if (argvTemplate) cfg.argv_template = argvTemplate;
+          const contextWindow = String(draft.context_window || "").trim();
+          if (contextWindow) {
+            const parsedContextWindow = Number(contextWindow);
+            if (!Number.isInteger(parsedContextWindow) || parsedContextWindow <= 0) {
+              throw new Error(adapter.id + " context window must be a positive integer.");
+            }
+            cfg.context_window = parsedContextWindow;
+          }
+          const reasoningEffort = String(draft.reasoning_effort || "").trim();
+          if (reasoningEffort) cfg.reasoning_effort = reasoningEffort;
+          payload[adapter.id] = cfg;
+        });
+      } catch (err) {
+        setError(err.message || String(err));
+        return;
+      }
+      setError("");
+      props.onSave(payload);
+    };
+
+    if (!adapters.length) {
+      return h("div", { className: "text-xs text-muted-foreground" },
+        "No agent adapters registered.");
+    }
+    return h("div", { className: "flex flex-col gap-2" },
+      error ? h("div", { className: "hermes-kanban-msg-err" }, error) : null,
+      h("div", { className: "text-[10px] text-muted-foreground" },
+        "Adapter displays the stored adapter id plus display name; the second line is kind. Mode is read-only because it comes from the adapter catalog and constrains profile dispatch. Model tuning maps context window and reasoning effort into argv/env for auto dispatch."),
+      h("div", {
+        className: "text-[10px] uppercase tracking-wider text-muted-foreground",
+        style: {
+          display: "grid",
+          gridTemplateColumns: "minmax(160px,.9fr) minmax(95px,.5fr) minmax(80px,.4fr) minmax(150px,.8fr) minmax(260px,1.5fr) minmax(170px,.9fr)",
+          gap: "8px",
+        },
+      },
+        h("span", { title: "Stored adapter id + display name. Profile routing, task route, and run history store the id; kind explains the execution connector type." }, "Adapter"),
+        h("span", { title: "Read-only spawn modes from the adapter catalog. Profile dispatch uses these modes when auto-spawning workers." }, "Mode"),
+        h("span", { title: "Saved to kanban.agent_adapters.<id>.enabled. Disabled adapters are not auto-spawnable in route preview or dispatch." }, "Enabled"),
+        h("span", { title: "Saved to kanban.agent_adapters.<id>.command. Auto dispatch probes this executable before spawning." }, "Command"),
+        h("span", { title: "Saved to kanban.agent_adapters.<id>.argv_template. Auto dispatch formats this argv list with task/profile/workspace placeholders." }, "Argv template"),
+        h("span", { title: "Saved as context_window and reasoning_effort. Auto dispatch exposes them to argv placeholders and agent env vars." }, "Model tuning"),
+      ),
+      adapters.map(function (adapter) {
+        const draft = drafts[adapter.id] || {};
+        const modes = (adapter.spawn_modes || []).join(", ") || "—";
+        const editableProcess = adapter.kind === "local_process";
+        return h("div", {
+          key: adapter.id,
+          className: "text-xs",
+          style: {
+            display: "grid",
+            gridTemplateColumns: "minmax(160px,.9fr) minmax(95px,.5fr) minmax(80px,.4fr) minmax(150px,.8fr) minmax(260px,1.5fr) minmax(170px,.9fr)",
+            gap: "8px",
+            alignItems: "center",
+            borderTop: "1px solid var(--border)",
+            paddingTop: "6px",
+          },
+          title: adapter.description || "",
+        },
+          h("div", { className: "min-w-0" },
+            h("div", {
+              className: "font-medium truncate",
+              title: "Adapter id is the stored routing key. Display name is only for readability.",
+            },
+              adapter.id,
+              adapter.display_name && adapter.display_name !== adapter.id
+                ? " · " + adapter.display_name
+                : ""),
+            h("div", {
+              className: "text-[10px] text-muted-foreground truncate",
+              title: "Adapter kind comes from code/catalog and is not user-editable.",
+            },
+              adapter.kind || "unknown"),
+          ),
+          h("span", {
+            className: "truncate",
+            title: "Read-only. Profile dispatch uses these modes to decide whether auto/manual is valid.",
+          }, modes),
+          h(Checkbox, {
+            checked: !!draft.enabled,
+            onCheckedChange: function (checked) {
+              updateDraft(adapter.id, { enabled: checked === true });
+            },
+            disabled: !!props.busy,
+          }),
+          editableProcess
+            ? h(Input, {
+                value: draft.command || "",
+                disabled: !!props.busy,
+                onChange: function (e) {
+                  updateDraft(adapter.id, { command: e.target.value });
+                },
+                placeholder: adapter.command || "",
+                className: "h-7 text-xs",
+              })
+            : h("span", { className: "text-muted-foreground" }, "—"),
+          editableProcess
+            ? h(Input, {
+                value: draft.argv_template || "",
+                disabled: !!props.busy,
+                onChange: function (e) {
+                  updateDraft(adapter.id, { argv_template: e.target.value });
+                },
+                placeholder: adapter.id === "hermes" ? "" : "[\"{command}\", \"exec\", \"{prompt}\"]",
+                className: "h-7 text-xs",
+                title: "JSON argv array. Supported placeholders: {command}, {task_id}, {profile}, {assignee}, {workspace}, {board}, {prompt}, {context_window}, {reasoning_effort}.",
+              })
+            : h("span", { className: "text-muted-foreground" }, "—"),
+          editableProcess
+            ? h("div", {
+                className: "grid gap-1",
+                style: { gridTemplateColumns: "minmax(70px,.8fr) minmax(90px,1fr)" },
+              },
+                h(Input, {
+                  value: draft.context_window || "",
+                  disabled: !!props.busy,
+                  onChange: function (e) {
+                    updateDraft(adapter.id, { context_window: e.target.value });
+                  },
+                  placeholder: "context",
+                  className: "h-7 text-xs",
+                }),
+                h(Select, Object.assign({
+                  value: draft.reasoning_effort || "",
+                  className: "h-7 text-xs",
+                  disabled: !!props.busy,
+                }, selectChangeHandler(function (v) {
+                  updateDraft(adapter.id, { reasoning_effort: v || "" });
+                })),
+                  h(SelectOption, { value: "" }, "reasoning"),
+                  h(SelectOption, { value: "minimal" }, "minimal"),
+                  h(SelectOption, { value: "low" }, "low"),
+                  h(SelectOption, { value: "medium" }, "medium"),
+                  h(SelectOption, { value: "high" }, "high"),
+                ),
+              )
+            : h("span", { className: "text-muted-foreground" }, "—"),
+        );
+      }),
+      h("div", { className: "flex justify-end" },
         h(Button, {
-          onClick: function () { props.onSave(p.name, draft); },
+          onClick: save,
           size: "sm",
-          disabled: !!busy || draft === (p.description || ""),
-          title: "Save the description above as user-authored",
-        }, busy === "save" ? "Saving…" : "Save"),
-        h(Button, {
-          onClick: function () { props.onAuto(p.name, true); },
-          size: "sm",
-          disabled: !!busy,
-          title: "Auto-generate a description from this profile's skills and model",
-        }, busy === "auto" ? "Generating…" : "⚗ Auto"),
+          disabled: !!props.busy,
+          title: "Save agent adapter settings to config.yaml",
+        }, props.busy ? "Saving..." : "Save agent adapters"),
       ),
     );
   }
@@ -2011,6 +2383,7 @@
     const { t } = useI18n();
     const tenants = (props.board && props.board.tenants) || [];
     const assignees = (props.board && props.board.assignees) || [];
+    const workers = (props.board && props.board.workers) || [];
     return h("div", { className: "flex flex-wrap items-end gap-3" },
       h("div", { className: "flex flex-col gap-1",
                  title: "Fuzzy-match tasks by id, title, or description. Matches across all columns." },
@@ -2048,6 +2421,19 @@
           }),
         ),
       ),
+      h("div", { className: "flex flex-col gap-1",
+                 title: "Filter by actual agent adapter. Assignee is the selected Hermes profile; agent adapter is the runtime that executes it." },
+        h(Label, { className: "text-xs text-muted-foreground" }, "Agent adapter"),
+        h(Select, Object.assign({
+          value: props.workerFilter,
+          className: "h-8",
+        }, selectChangeHandler(props.setWorkerFilter)),
+          h(SelectOption, { value: "" }, "All agent adapters"),
+          workers.map(function (w) {
+            return h(SelectOption, { key: w, value: w }, w);
+          }),
+        ),
+      ),
       h("label", { className: "flex items-center gap-2 text-xs",
                    title: "Include archived tasks in the board view. Archived tasks are hidden by default." },
         h(Checkbox, {
@@ -2059,12 +2445,17 @@
       h("label", { className: "flex items-center gap-2 text-xs",
                    title: "Group the Running column by assigned profile" },
         h(Checkbox, {
-          checked: props.laneByProfile,
-          onCheckedChange: function (checked) { props.setLaneByProfile(checked === true); },
+          checked: props.groupByProfile,
+          onCheckedChange: function (checked) { props.setGroupByProfile(checked === true); },
         }),
-        tx(t, "lanesByProfile", "Lanes by profile"),
+        tx(t, "groupsByProfile", "Groups by profile"),
       ),
       h("div", { className: "flex-1" }),
+      h(Button, {
+        onClick: props.onPreviewDispatch,
+        size: "sm",
+        title: "Dry-run the dispatcher and show which profile, worker, and adapter each ready task would use.",
+      }, "Preview dispatch"),
       h(Button, {
         onClick: props.onNudgeDispatch,
         size: "sm",
@@ -2080,11 +2471,34 @@
           props.setSearch("");
           props.setTenantFilter("");
           props.setAssigneeFilter("");
+          props.setWorkerFilter("");
           props.setIncludeArchived(false);
         },
         size: "sm",
         title: "Clear all active filters (search, tenant, assignee, archived).",
       }, tx(t, "clearFilters", "Clear filters")),
+      props.dispatchPreview
+        ? h("div", { className: "basis-full border border-midground/15 bg-background/40 px-3 py-2 text-xs text-muted-foreground" },
+            h("div", { className: "font-medium text-foreground" }, "Dispatch preview"),
+            (props.dispatchPreview.routes || []).length
+              ? h("div", { className: "mt-1 flex flex-col gap-1" },
+                  (props.dispatchPreview.routes || []).map(function (entry) {
+                    const route = entry.route || {};
+                    const state = route.spawnable ? "spawnable" : "not spawnable";
+                    const reason = route.reason ? ": " + route.reason : "";
+                    return h("div", { key: entry.task_id + ":" + entry.status },
+                      entry.task_id + " · " + entry.status +
+                        " · profile=" + (route.profile || "") +
+                        " · agent_adapter=" + (route.agent_adapter || route.worker || route.adapter || "") +
+                        " · source=" + (route.route_source || "") +
+                        " · " + state + reason);
+                  }))
+              : h("div", { className: "mt-1" }, "No candidate routes."),
+            (props.dispatchPreview.skipped_nonspawnable || []).length
+              ? h("div", { className: "mt-1 text-yellow-700 dark:text-yellow-300" },
+                  "Skipped non-spawnable: " + props.dispatchPreview.skipped_nonspawnable.join(", "))
+              : null)
+        : null,
     );
   }
 
@@ -2384,7 +2798,8 @@
         return h(Column, {
           key: col.name,
           column: col,
-          laneByProfile: props.laneByProfile,
+          profilePolicies: props.profilePolicies || {},
+          groupByProfile: props.groupByProfile,
           selectedIds: props.selectedIds,
           failedIds: props.failedIds,
           draggingTaskId: props.draggingTaskId,
@@ -2448,8 +2863,8 @@
       }
     };
 
-    const lanes = useMemo(function () {
-      if (!props.laneByProfile || props.column.name !== "running") return null;
+    const profileGroups = useMemo(function () {
+      if (!props.groupByProfile || props.column.name !== "running") return null;
       const byProfile = {};
       for (const tk of props.column.tasks) {
         const key = tk.assignee || "(unassigned)";
@@ -2458,7 +2873,7 @@
       return Object.keys(byProfile).sort().map(function (k) {
         return { assignee: k, tasks: byProfile[k] };
       });
-    }, [props.column, props.laneByProfile]);
+    }, [props.column, props.groupByProfile]);
 
     const colHelp = getColumnHelp(t, props.column.name);
     const colLabel = getColumnLabel(t, props.column.name);
@@ -2512,16 +2927,17 @@
       h("div", { className: "hermes-kanban-column-body" },
         props.column.tasks.length === 0
           ? h("div", { className: "hermes-kanban-empty" }, tx(t, "noTasks", "— no tasks —"))
-          : lanes
-            ? lanes.map(function (lane) {
-                return h("div", { key: lane.assignee, className: "hermes-kanban-lane" },
-                  h("div", { className: "hermes-kanban-lane-head" },
-                    h("span", { className: "hermes-kanban-lane-name" }, lane.assignee),
-                    h("span", { className: "hermes-kanban-lane-count" }, lane.tasks.length),
+          : profileGroups
+            ? profileGroups.map(function (group) {
+                return h("div", { key: group.assignee, className: "hermes-kanban-profile-group" },
+                  h("div", { className: "hermes-kanban-profile-group-head" },
+                    h("span", { className: "hermes-kanban-profile-group-name" }, group.assignee),
+                    h("span", { className: "hermes-kanban-profile-group-count" }, group.tasks.length),
                   ),
-                  lane.tasks.map(function (tk) {
+                  group.tasks.map(function (tk) {
                     return h(TaskCard, {
                       key: tk.id, task: tk,
+                      profilePolicies: props.profilePolicies || {},
                       selected: props.selectedIds.has(tk.id),
                       failed: props.failedIds && props.failedIds.has(tk.id),
                       draggingTaskId: props.draggingTaskId,
@@ -2536,6 +2952,7 @@
             : props.column.tasks.map(function (tk) {
                 return h(TaskCard, {
                   key: tk.id, task: tk,
+                  profilePolicies: props.profilePolicies || {},
                   selected: props.selectedIds.has(tk.id),
                   failed: props.failedIds && props.failedIds.has(tk.id),
                   draggingTaskId: props.draggingTaskId,
@@ -2628,6 +3045,21 @@
 
     const progress = t.progress;
     const needsAssignee = t.status === "ready" && !t.assignee;
+    const policyEntry = profilePolicyForAssignee(props.profilePolicies, t.assignee);
+    const agentAdapterPolicy = policyEntry ? policyEntry.agent_adapter_policy : null;
+    const route = t.route || null;
+    const routeAgentAdapter = route && (route.agent_adapter || route.worker)
+      ? (route.agent_adapter || route.worker)
+      : (agentAdapterPolicy ? agentAdapterPolicy.primary_agent_adapter : "");
+    const routeTitle = route
+      ? [
+          "Assignee: " + (route.assignee || t.assignee || ""),
+          "Profile: " + (route.profile || ""),
+          "Agent adapter: " + (route.agent_adapter || route.worker || ""),
+          "Source: " + (route.route_source || ""),
+          route.spawnable ? "Spawnable" : ("Not spawnable: " + (route.reason || "")),
+        ].join(" · ")
+      : agentAdapterPolicyTitle(policyEntry);
 
     return h("div", {
       ref: cardRef,
@@ -2710,12 +3142,19 @@
           h("div", { className: "hermes-kanban-card-row hermes-kanban-card-meta" },
             t.assignee
               ? h("span", { className: "hermes-kanban-assignee",
-                            title: `Assigned to Hermes profile @${t.assignee}` }, "@", t.assignee)
+                            title: routeTitle || `Assigned to profile @${t.assignee}` }, "@", t.assignee,
+                    routeAgentAdapter ? " · " + routeAgentAdapter : "")
               : h("span", { className: "hermes-kanban-unassigned",
                             title: needsAssignee
                               ? tx(i18n, "needsAssigneeHint", "Dependencies are satisfied, but the dispatcher skips this task until you assign a profile.")
                               : "No profile assigned." },
                   tx(i18n, "unassigned", "unassigned")),
+            routeAgentAdapter
+              ? h("span", {
+                  className: "hermes-kanban-count",
+                  title: routeTitle,
+                }, route && route.spawn_mode === "manual" ? "manual: " : "adapter: ", routeAgentAdapter)
+              : null,
             t.comment_count > 0
               ? h("span", { className: "hermes-kanban-count",
                             title: `${t.comment_count} comment${t.comment_count === 1 ? "" : "s"} on this task` }, "💬 ", t.comment_count)
@@ -3167,6 +3606,7 @@
         err ? h("div", { className: "p-4 text-sm text-destructive" }, err) :
         data ? h(TaskDetail, {
           data, editing, setEditing,
+          profilePolicies: props.profilePolicies || {},
           renderMarkdown: props.renderMarkdown,
           allTasks: props.allTasks,
           assignees: props.assignees || [],
@@ -3322,6 +3762,8 @@
     const events = props.data.events || [];
     const attachments = props.data.attachments || [];
     const links = props.data.links || { parents: [], children: [] };
+    const policyEntry = profilePolicyForAssignee(props.profilePolicies, t.assignee);
+    const route = t.route || null;
 
     return h("div", { className: "hermes-kanban-drawer-body" },
       h("div", { className: "hermes-kanban-drawer-title" },
@@ -3342,7 +3784,17 @@
       ),
       h("div", { className: "hermes-kanban-drawer-meta" },
         h(MetaRow, { label: tx(i18n, "status", "Status"), value: t.status }),
-        h(AssigneeEditor, { task: t, onPatch: props.onPatch }),
+        h(AssigneeEditor, { task: t, profilePolicy: policyEntry, onPatch: props.onPatch }),
+        route ? h(MetaRow, {
+          label: "Route",
+          value: [
+            "assignee=" + (route.assignee || t.assignee || ""),
+            "profile=" + (route.profile || ""),
+            "agent_adapter=" + (route.agent_adapter || route.worker || route.adapter || ""),
+            "source=" + (route.route_source || ""),
+            route.spawnable ? "spawnable" : ("not spawnable: " + (route.reason || "")),
+          ].join(" · "),
+        }) : null,
         h(PriorityEditor, { task: t, onPatch: props.onPatch }),
         t.tenant ? h(MetaRow, { label: tx(i18n, "tenant", "Tenant"), value: t.tenant }) : null,
         h(MetaRow, {
@@ -3371,6 +3823,7 @@
         task: t,
         boardSlug: props.boardSlug,
         assignees: props.assignees,
+        profilePolicies: props.profilePolicies || {},
         diagnostics: t.diagnostics || [],
         onRefresh: props.onRefresh,
       }),
@@ -3515,6 +3968,10 @@
               r.ended_at ? (r.outcome || r.status || tx(t, "ended", "ended")) : tx(t, "active", "active")),
             h("span", { className: "hermes-kanban-run-profile" },
               r.profile ? `@${r.profile}` : tx(t, "noProfile", "(no profile)")),
+            (r.adapter || r.worker)
+              ? h("span", { className: "hermes-kanban-run-profile" },
+                  "agent adapter: " + (r.adapter || r.worker))
+              : null,
             h("span", { className: "hermes-kanban-run-elapsed" }, fmtElapsed(r)),
             h("span", { className: "hermes-kanban-run-ago" },
               timeAgo ? timeAgo(r.started_at) : ""),
@@ -3524,6 +3981,10 @@
             : null,
           r.error
             ? h("div", { className: "hermes-kanban-run-error" }, r.error)
+            : null,
+          r.external_run_id
+            ? h("div", { className: "hermes-kanban-run-summary" },
+                "external_run_id: " + r.external_run_id)
             : null,
           (r.metadata && Object.keys(r.metadata).length > 0)
             ? (function () {
@@ -3543,7 +4004,7 @@
     );
   }
 
-  // Worker log: loads lazily (one GET on mount), refresh button, tail cap.
+  // Agent log: loads lazily (one GET on mount), refresh button, tail cap.
   function WorkerLogSection(props) {
     const { t } = useI18n();
     const [state, setState] = useState({ loading: false, data: null, err: null });
@@ -3577,7 +4038,7 @@
     return h("div", { className: "hermes-kanban-section" },
       h("div", { className: "hermes-kanban-section-head-row" },
         h("span", { className: "hermes-kanban-section-head" },
-          tx(t, "workerLog", "Worker log") + (data && data.size_bytes ? ` (${data.size_bytes} B)` : "")),
+          tx(t, "workerLog", "Agent log") + (data && data.size_bytes ? ` (${data.size_bytes} B)` : "")),
         h("button", {
           type: "button",
           onClick: load,
@@ -3635,13 +4096,24 @@
     const [v, setV] = useState(props.task.assignee || "");
     useEffect(function () { setV(props.task.assignee || ""); }, [props.task.assignee]);
     if (!editing) {
+      const policyEntry = props.profilePolicy;
+      const agentAdapterPolicy = policyEntry ? policyEntry.agent_adapter_policy : null;
       return h("div", { className: "hermes-kanban-meta-row" },
         h("span", { className: "hermes-kanban-meta-label" }, tx(t, "assignee", "Assignee")),
-        h("span", {
-          className: "hermes-kanban-meta-value hermes-kanban-editable",
-          onClick: function () { setEditing(true); },
-          title: tx(t, "clickToEditAssignee", "Click to edit assignee"),
-        }, props.task.assignee || tx(t, "unassigned", "unassigned")),
+        h("span", { className: "hermes-kanban-meta-value" },
+          h("span", {
+            className: "hermes-kanban-editable",
+            onClick: function () { setEditing(true); },
+            title: tx(t, "clickToEditAssignee", "Click to edit assignee"),
+          }, props.task.assignee || tx(t, "unassigned", "unassigned")),
+          agentAdapterPolicy
+            ? h("span", {
+                className: "ml-2 text-[10px] text-muted-foreground",
+                title: agentAdapterPolicyTitle(policyEntry),
+              },
+                "Primary agent adapter: ", agentAdapterPolicy.primary_agent_adapter)
+            : null,
+        ),
       );
     }
     const save = function () {

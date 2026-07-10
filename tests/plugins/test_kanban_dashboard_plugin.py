@@ -18,6 +18,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from hermes_cli import kanban_db as kb
+from hermes_cli import profiles as profiles_mod
+from hermes_cli.config import load_config_readonly
 
 
 # ---------------------------------------------------------------------------
@@ -59,6 +61,17 @@ def client(kanban_home):
     return TestClient(app)
 
 
+def _make_profile(home: Path, name: str) -> Path:
+    profile_dir = home / "profiles" / name
+    profile_dir.mkdir(parents=True)
+    return profile_dir
+
+
+def _dashboard_bundle_text() -> str:
+    repo_root = Path(__file__).resolve().parents[2]
+    return (repo_root / "plugins" / "kanban" / "dashboard" / "dist" / "index.js").read_text()
+
+
 # ---------------------------------------------------------------------------
 # GET /board on an empty DB
 # ---------------------------------------------------------------------------
@@ -76,6 +89,8 @@ def test_board_empty(client):
     assert all(len(c["tasks"]) == 0 for c in data["columns"])
     assert data["tenants"] == []
     assert data["assignees"] == []
+    assert "hermes" in data["workers"]
+    assert isinstance(data["profile_policies"], dict)
     assert data["latest_event_id"] == 0
 
 
@@ -112,6 +127,376 @@ def test_create_task_appears_on_board(client):
     assert ready["tasks"][0]["id"] == task_id
     assert "acme" in data["tenants"]
     assert "researcher" in data["assignees"]
+
+
+def test_profiles_api_returns_agent_adapter_policy(client, kanban_home):
+    profile_dir = _make_profile(kanban_home, "researcher")
+    profiles_mod.write_profile_meta(
+        profile_dir,
+        description="does research",
+        agent_adapter_policy={
+            "primary_agent_adapter": "codex",
+            "preferred_external_agent_adapters": ["codex"],
+            "external_agent_adapter_usage": "visible thread tasks",
+        },
+    )
+
+    r = client.get("/api/plugins/kanban/profiles")
+    assert r.status_code == 200
+    profiles = {p["name"]: p for p in r.json()["profiles"]}
+    assert profiles["researcher"]["description"] == "does research"
+    assert "role_type" not in profiles["researcher"]
+    assert profiles["researcher"]["agent_adapter_policy"] == {
+        "primary_agent_adapter": "codex",
+        "preferred_external_agent_adapters": ["codex"],
+        "external_agent_adapter_usage": "visible thread tasks",
+    }
+    assert "worker_policy" not in profiles["researcher"]
+
+
+def test_profile_patch_description_preserves_agent_adapter_policy(client, kanban_home):
+    profile_dir = _make_profile(kanban_home, "researcher")
+    profiles_mod.write_profile_meta(
+        profile_dir,
+        agent_adapter_policy={
+            "primary_agent_adapter": "codex",
+            "preferred_external_agent_adapters": ["codex"],
+            "external_agent_adapter_usage": "visible thread tasks",
+        },
+    )
+
+    r = client.patch(
+        "/api/plugins/kanban/profiles/researcher",
+        json={"description": "updated description"},
+    )
+    assert r.status_code == 200, r.text
+    meta = profiles_mod.read_profile_meta(profile_dir)
+    assert meta["description"] == "updated description"
+    assert "role_type" not in meta
+    assert meta["agent_adapter_policy"]["primary_agent_adapter"] == "codex"
+    assert meta["agent_adapter_policy"]["preferred_external_agent_adapters"] == ["codex"]
+    assert profiles_mod.read_profile_agent_adapter_policy(profile_dir)["primary_agent_adapter"] == "codex"
+
+
+def test_profile_patch_agent_adapter_policy_preserves_description(client, kanban_home):
+    profile_dir = _make_profile(kanban_home, "researcher")
+    profiles_mod.write_profile_meta(
+        profile_dir,
+        description="curated",
+        description_auto=False,
+    )
+
+    r = client.patch(
+        "/api/plugins/kanban/profiles/researcher",
+        json={
+            "agent_adapter_policy": {
+                "primary_agent_adapter": "claude-code",
+                "preferred_external_agent_adapters": ["claude-code", "pi"],
+                "external_agent_adapter_usage": "terminal-heavy debugging",
+            },
+        },
+    )
+    assert r.status_code == 200, r.text
+    meta = profiles_mod.read_profile_meta(profile_dir)
+    assert meta["description"] == "curated"
+    assert meta["description_auto"] is False
+    assert "role_type" not in meta
+    assert meta["agent_adapter_policy"]["primary_agent_adapter"] == "claude-code"
+    assert meta["agent_adapter_policy"]["preferred_external_agent_adapters"] == ["claude-code", "pi"]
+    assert profiles_mod.read_profile_agent_adapter_policy(profile_dir)["primary_agent_adapter"] == "claude-code"
+    assert "agent_adapter_policy:" not in (profile_dir / "profile.yaml").read_text(encoding="utf-8")
+    assert "worker_policy:" not in (profile_dir / "profile.yaml").read_text(encoding="utf-8")
+
+
+def test_profile_patch_primary_agent_adapter_preserves_hidden_external_policy(client, kanban_home):
+    profile_dir = _make_profile(kanban_home, "researcher")
+    profiles_mod.write_profile_meta(
+        profile_dir,
+        agent_adapter_policy={
+            "primary_agent_adapter": "hermes",
+            "preferred_external_agent_adapters": ["codex"],
+            "external_agent_adapter_usage": "legacy routing hint",
+        },
+    )
+
+    r = client.patch(
+        "/api/plugins/kanban/profiles/researcher",
+        json={"agent_adapter_policy": {"primary_agent_adapter": "codex"}},
+    )
+
+    assert r.status_code == 200, r.text
+    meta = profiles_mod.read_profile_meta(profile_dir)
+    assert meta["agent_adapter_policy"]["primary_agent_adapter"] == "codex"
+    assert meta["agent_adapter_policy"]["preferred_external_agent_adapters"] == ["codex"]
+    assert meta["agent_adapter_policy"]["external_agent_adapter_usage"] == "legacy routing hint"
+    assert profiles_mod.read_profile_agent_adapter_policy(profile_dir)["primary_agent_adapter"] == "codex"
+
+
+def test_profile_patch_legacy_worker_policy_payload_migrates(client, kanban_home):
+    profile_dir = _make_profile(kanban_home, "researcher")
+    profiles_mod.write_profile_meta(
+        profile_dir,
+        agent_adapter_policy={
+            "primary_agent_adapter": "hermes",
+            "preferred_external_agent_adapters": ["codex"],
+            "external_agent_adapter_usage": "preserve this compatibility note",
+        },
+    )
+
+    r = client.patch(
+        "/api/plugins/kanban/profiles/researcher",
+        json={"worker_policy": {"primary_worker": "pi"}},
+    )
+
+    assert r.status_code == 200, r.text
+    assert r.json()["agent_adapter_policy"]["primary_agent_adapter"] == "pi"
+    assert "worker_policy" not in r.json()
+    meta = profiles_mod.read_profile_meta(profile_dir)
+    assert meta["agent_adapter_policy"]["primary_agent_adapter"] == "pi"
+    assert meta["agent_adapter_policy"]["preferred_external_agent_adapters"] == ["codex"]
+    assert (
+        meta["agent_adapter_policy"]["external_agent_adapter_usage"]
+        == "preserve this compatibility note"
+    )
+    assert profiles_mod.read_profile_agent_adapter_policy(profile_dir)["primary_agent_adapter"] == "pi"
+    assert "agent_adapter_policy:" not in (profile_dir / "profile.yaml").read_text(encoding="utf-8")
+    assert "worker_policy:" not in (profile_dir / "profile.yaml").read_text(encoding="utf-8")
+
+
+def test_board_returns_profile_policy_lookup(client, kanban_home):
+    profile_dir = _make_profile(kanban_home, "researcher")
+    profiles_mod.write_profile_meta(
+        profile_dir,
+        agent_adapter_policy={
+            "primary_agent_adapter": "codex",
+            "preferred_external_agent_adapters": ["codex"],
+            "external_agent_adapter_usage": "visible thread tasks",
+        },
+    )
+    client.post(
+        "/api/plugins/kanban/tasks",
+        json={"title": "Research LLM caching", "assignee": "researcher"},
+    )
+
+    r = client.get("/api/plugins/kanban/board")
+    assert r.status_code == 200
+    data = r.json()
+    assert data["assignees"] == ["researcher"]
+    assert data["profile_policies"]["researcher"]["agent_adapter_policy"] == {
+        "primary_agent_adapter": "codex",
+        "preferred_external_agent_adapters": ["codex"],
+        "external_agent_adapter_usage": "visible thread tasks",
+    }
+    assert "worker_policy" not in data["profile_policies"]["researcher"]
+
+
+def test_agent_adapters_endpoint_returns_catalog(client):
+    r = client.get("/api/plugins/kanban/agent-adapters")
+    assert r.status_code == 200
+    adapters = {a["id"]: a for a in r.json()["agent_adapters"]}
+    assert adapters["hermes"]["enabled"] is True
+    assert "availability" in adapters["codex"]
+    assert "human" not in adapters
+    assert "remote-service" not in adapters
+
+
+def test_agent_adapters_endpoint_saves_config(client):
+    r = client.put(
+        "/api/plugins/kanban/agent-adapters",
+        json={
+            "agent_adapters": {
+                "codex": {
+                    "enabled": True,
+                    "command": "/bin/echo",
+                    "argv_template": ["{command}", "{prompt}"],
+                    "context_window": 200000,
+                    "reasoning_effort": "high",
+                }
+            }
+        },
+    )
+    assert r.status_code == 200, r.text
+    adapters = {a["id"]: a for a in r.json()["agent_adapters"]}
+    assert adapters["codex"]["enabled"] is True
+    assert adapters["codex"]["config"]["command"] == "/bin/echo"
+    assert adapters["codex"]["config"]["argv_template"] == ["{command}", "{prompt}"]
+    assert adapters["codex"]["config"]["context_window"] == 200000
+    assert adapters["codex"]["config"]["reasoning_effort"] == "high"
+
+    from hermes_cli.config import load_config_readonly
+
+    stored = load_config_readonly()["kanban"]["agent_adapters"]["codex"]
+    assert stored["enabled"] is True
+    assert stored["command"] == "/bin/echo"
+    assert stored["argv_template"] == ["{command}", "{prompt}"]
+    assert stored["context_window"] == 200000
+    assert stored["reasoning_effort"] == "high"
+
+
+def test_agent_adapters_endpoint_rejects_unknown_adapter(client):
+    r = client.put(
+        "/api/plugins/kanban/agent-adapters",
+        json={"agent_adapters": {"bogus": {"enabled": True}}},
+    )
+    assert r.status_code == 400
+    assert "unknown agent adapter bogus" in r.text
+
+
+def test_agent_adapters_endpoint_drops_empty_default_overrides(client):
+    r = client.put(
+        "/api/plugins/kanban/agent-adapters",
+        json={"agent_adapters": {"codex": {}}},
+    )
+    assert r.status_code == 200, r.text
+
+    from hermes_cli.config import load_config_readonly
+
+    kanban_cfg = load_config_readonly().get("kanban") or {}
+    assert "codex" not in (kanban_cfg.get("agent_adapters") or {})
+
+
+def test_agent_adapters_legacy_endpoint_migrates_worker_adapter_payload(client):
+    r = client.put(
+        "/api/plugins/kanban/worker-adapters",
+        json={
+            "worker_adapters": {
+                "codex": {
+                    "enabled": True,
+                    "command": "/bin/echo",
+                    "argv_template": ["{command}", "{prompt}"],
+                }
+            }
+        },
+    )
+    assert r.status_code == 200, r.text
+    assert "agent_adapters" in r.json()
+    assert "worker_adapters" in r.json()
+
+    from hermes_cli.config import load_config_readonly
+
+    kanban_cfg = load_config_readonly()["kanban"]
+    assert "worker_adapters" not in kanban_cfg
+    assert kanban_cfg["agent_adapters"]["codex"]["command"] == "/bin/echo"
+
+
+def test_lanes_endpoint_is_removed(client):
+    r = client.get("/api/plugins/kanban/lanes")
+    assert r.status_code == 410
+    assert "Lane routing has been removed" in r.text
+
+    r = client.put("/api/plugins/kanban/lanes", json={"lanes": {}})
+    assert r.status_code == 410
+    assert "Lane routing has been removed" in r.text
+
+
+def test_task_creation_does_not_inherit_legacy_lane_workspace_default(client, kanban_home):
+    _make_profile(kanban_home, "backend")
+    from hermes_cli.config import save_config
+
+    save_config({
+        "kanban": {
+            "lanes": {
+                "backend": {
+                    "profile": "code-engineer",
+                    "agent_adapter": "hermes",
+                    "spawn_mode": "auto",
+                    "workspace_kind": "worktree",
+                }
+            }
+        }
+    })
+
+    r = client.post(
+        "/api/plugins/kanban/tasks",
+        json={"title": "Workspace default task", "assignee": "backend"},
+    )
+    assert r.status_code == 200
+    assert r.json()["task"]["workspace_kind"] == "scratch"
+
+
+def test_board_tasks_include_resolved_route(client, kanban_home):
+    profile_dir = _make_profile(kanban_home, "code-engineer")
+    profiles_mod.write_profile_agent_adapter_policy(
+        profile_dir,
+        agent_adapter_policy={"primary_agent_adapter": "codex"},
+    )
+    client.post(
+        "/api/plugins/kanban/tasks",
+        json={"title": "Implement route", "assignee": "code-engineer"},
+    )
+
+    r = client.get("/api/plugins/kanban/board")
+    assert r.status_code == 200
+    ready = next(c for c in r.json()["columns"] if c["name"] == "ready")
+    task = ready["tasks"][0]
+    assert task["route"]["assignee"] == "code-engineer"
+    assert task["route"]["lane"] == "code-engineer"
+    assert task["route"]["profile"] == "code-engineer"
+    assert task["route"]["agent_adapter"] == "codex"
+    assert task["route"]["worker"] == "codex"
+
+
+def test_dispatch_dry_run_returns_route_preview(client, kanban_home):
+    profile_dir = _make_profile(kanban_home, "operator")
+    profiles_mod.write_profile_agent_adapter_policy(
+        profile_dir,
+        agent_adapter_policy={"primary_agent_adapter": "codex"},
+    )
+    task = client.post(
+        "/api/plugins/kanban/tasks",
+        json={"title": "Manual task", "assignee": "operator"},
+    ).json()["task"]
+
+    r = client.post("/api/plugins/kanban/dispatch?dry_run=true&max=4")
+    assert r.status_code == 200
+    routes = {entry["task_id"]: entry["route"] for entry in r.json()["routes"]}
+    assert routes[task["id"]]["agent_adapter"] == "codex"
+    assert routes[task["id"]]["worker"] == "codex"
+    assert "disabled" in routes[task["id"]]["reason"]
+
+
+def test_dashboard_bundle_contains_agent_adapter_policy_ui_strings():
+    bundle = _dashboard_bundle_text()
+    assert bundle.index("Profile routing") < bundle.index("Agent adapters")
+    assert "Profile routing" in bundle
+    assert "Profile routing & workers" not in bundle
+    assert "Description is read-only and maintained in MultiAGENT config." in bundle
+    assert "Primary agent adapter is saved to the profile config.yaml under kanban.agent_adapter." in bundle
+    assert "Role type" not in bundle
+    assert "Profile agent adapter policy saved for" in bundle
+    assert "Primary agent adapter" in bundle
+    assert "Primary worker" not in bundle
+    assert "Preferred external workers" not in bundle
+    assert "External worker usage" not in bundle
+    assert "Edit it in MultiAGENT config / profile settings." in bundle
+    assert "Save primary agent adapter. Description is not changed here." in bundle
+    assert "Selected profile routes to primary agent adapter" in bundle
+    assert "Lane routing" not in bundle
+    assert "Optional business-lane aliases." not in bundle
+    assert "Add explicit lane route" not in bundle
+    assert "Lanes by profile" not in bundle
+    assert "{lane}" not in bundle
+    assert "Assigned to lane" not in bundle
+    assert "${API}/lanes" not in bundle
+    assert "Groups by profile" in bundle
+    assert "{assignee}" in bundle
+    assert "Agent adapters" in bundle
+    assert "Where it is used" not in bundle
+    assert "Availability" not in bundle
+    assert "Human / terminal" not in bundle
+    assert "remote-service" not in bundle
+    assert "Agent adapter settings saved." in bundle
+    assert "Argv template" in bundle
+    assert "Model tuning" in bundle
+    assert "context window" in bundle
+    assert "reasoning effort" in bundle
+    assert "Flow: task assignee selects a profile" in bundle
+    assert "Mode is read-only because it comes from the adapter catalog" in bundle
+    assert "Saved to kanban.agent_adapters.<id>.command" in bundle
+    assert "Save agent adapters" in bundle
+    assert "All agent adapters" in bundle
+    assert "Preview dispatch" in bundle
+    assert "Dispatch preview" in bundle
 
 
 def test_scheduled_tasks_have_their_own_column_not_todo(client):
@@ -225,7 +610,7 @@ def test_dashboard_client_side_filtering_includes_tenant_filter():
     js = bundle.read_text()
 
     assert "if (tenantFilter && t.tenant !== tenantFilter) return false;" in js
-    assert "[boardData, tenantFilter, assigneeFilter, search]" in js
+    assert "[boardData, tenantFilter, assigneeFilter, workerFilter, search]" in js
 
 
 def test_dashboard_initial_board_uses_backend_current_when_unpinned():

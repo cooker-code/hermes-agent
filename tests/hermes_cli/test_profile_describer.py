@@ -1,4 +1,4 @@
-"""Tests for the profile.yaml metadata layer (description + description_auto)
+"""Tests for profile metadata plus profile config Kanban policy
 and the profile_describer LLM module.
 """
 
@@ -26,7 +26,20 @@ def profile_env(tmp_path, monkeypatch):
 
 def test_read_profile_meta_empty_when_missing(profile_env):
     meta = profiles_mod.read_profile_meta(profile_env)
-    assert meta == {"description": "", "description_auto": False}
+    assert meta == {
+        "description": "",
+        "description_auto": False,
+        "agent_adapter_policy": {
+            "primary_agent_adapter": "hermes",
+            "preferred_external_agent_adapters": [],
+            "external_agent_adapter_usage": "",
+        },
+        "worker_policy": {
+            "primary_worker": "hermes",
+            "preferred_external_workers": [],
+            "external_worker_usage": "",
+        },
+    }
 
 
 def test_write_and_read_profile_meta(profile_env):
@@ -54,6 +67,127 @@ def test_write_profile_meta_preserves_other_fields(profile_env):
     assert meta["description_auto"] is True
 
 
+def test_write_and_read_profile_agent_adapter_policy(profile_env):
+    profiles_mod.write_profile_meta(
+        profile_env,
+        description="routes backend work",
+        agent_adapter_policy={
+            "primary_agent_adapter": "codex",
+            "preferred_external_agent_adapters": ["codex", "claude-code"],
+            "external_agent_adapter_usage": "use when a visible Codex thread is needed",
+        },
+    )
+    meta = profiles_mod.read_profile_meta(profile_env)
+    assert meta["description"] == "routes backend work"
+    assert meta["agent_adapter_policy"] == {
+        "primary_agent_adapter": "codex",
+        "preferred_external_agent_adapters": ["codex", "claude-code"],
+        "external_agent_adapter_usage": "use when a visible Codex thread is needed",
+    }
+    profile_raw = (profile_env / "profile.yaml").read_text(encoding="utf-8")
+    config_raw = (profile_env / "config.yaml").read_text(encoding="utf-8")
+    assert "agent_adapter_policy:" not in profile_raw
+    assert "worker_policy:" not in profile_raw
+    assert "agent_adapter:" in config_raw
+    assert "primary: codex" in config_raw
+
+
+def test_write_profile_meta_description_preserves_agent_adapter_policy(profile_env):
+    profiles_mod.write_profile_meta(
+        profile_env,
+        agent_adapter_policy={
+            "primary_agent_adapter": "codex",
+            "preferred_external_agent_adapters": ["codex"],
+            "external_agent_adapter_usage": "visible thread work",
+        },
+    )
+    profiles_mod.write_profile_meta(profile_env, description="edited")
+    meta = profiles_mod.read_profile_meta(profile_env)
+    assert meta["description"] == "edited"
+    assert meta["agent_adapter_policy"]["primary_agent_adapter"] == "codex"
+    assert meta["agent_adapter_policy"]["preferred_external_agent_adapters"] == ["codex"]
+    assert meta["agent_adapter_policy"]["external_agent_adapter_usage"] == "visible thread work"
+
+
+def test_write_profile_meta_agent_adapter_policy_preserves_description(profile_env):
+    profiles_mod.write_profile_meta(
+        profile_env,
+        description="curated description",
+        description_auto=False,
+    )
+    profiles_mod.write_profile_meta(
+        profile_env,
+        agent_adapter_policy={"primary_agent_adapter": "claude-code"},
+    )
+    meta = profiles_mod.read_profile_meta(profile_env)
+    assert meta["description"] == "curated description"
+    assert meta["description_auto"] is False
+    assert meta["agent_adapter_policy"]["primary_agent_adapter"] == "claude-code"
+    assert meta["agent_adapter_policy"]["preferred_external_agent_adapters"] == []
+
+
+def test_read_profile_meta_accepts_legacy_worker_policy(profile_env):
+    (profile_env / "profile.yaml").write_text(
+        "\n".join([
+            "worker_policy:",
+            "  primary_worker: pi",
+            "  preferred_external_workers:",
+            "    - pi",
+            "  external_worker_usage: visible thread work",
+            "",
+        ]),
+        encoding="utf-8",
+    )
+
+    meta = profiles_mod.read_profile_meta(profile_env)
+
+    assert meta["agent_adapter_policy"] == {
+        "primary_agent_adapter": "pi",
+        "preferred_external_agent_adapters": ["pi"],
+        "external_agent_adapter_usage": "visible thread work",
+    }
+    assert meta["worker_policy"]["primary_worker"] == "pi"
+
+
+def test_write_profile_meta_migrates_legacy_worker_policy_to_config(profile_env):
+    (profile_env / "profile.yaml").write_text(
+        "\n".join([
+            "description: old",
+            "worker_policy:",
+            "  primary_worker: pi",
+            "  preferred_external_workers:",
+            "    - pi",
+            "  external_worker_usage: visible thread work",
+            "",
+        ]),
+        encoding="utf-8",
+    )
+
+    profiles_mod.write_profile_meta(profile_env, description="edited")
+
+    meta = profiles_mod.read_profile_meta(profile_env)
+    profile_raw = (profile_env / "profile.yaml").read_text(encoding="utf-8")
+    config_raw = (profile_env / "config.yaml").read_text(encoding="utf-8")
+    assert meta["description"] == "edited"
+    assert meta["agent_adapter_policy"]["primary_agent_adapter"] == "pi"
+    assert "worker_policy:" not in profile_raw
+    assert "agent_adapter:" in config_raw
+    assert "primary: pi" in config_raw
+
+
+def test_write_profile_meta_removes_legacy_role_type(profile_env):
+    (profile_env / "profile.yaml").write_text(
+        "description: old\nrole_type: legacy-tool-lane\n",
+        encoding="utf-8",
+    )
+
+    profiles_mod.write_profile_meta(profile_env, description="new")
+
+    meta = profiles_mod.read_profile_meta(profile_env)
+    assert "role_type" not in meta
+    assert "role_type" not in (profile_env / "profile.yaml").read_text(encoding="utf-8")
+
+
 def test_write_profile_meta_rejects_missing_dir(tmp_path):
     bogus = tmp_path / "does_not_exist"
     with pytest.raises(FileNotFoundError):
@@ -63,7 +197,9 @@ def test_write_profile_meta_rejects_missing_dir(tmp_path):
 def test_read_profile_meta_tolerates_corrupt_yaml(profile_env):
     (profile_env / "profile.yaml").write_text("not: valid: yaml: [unclosed")
     meta = profiles_mod.read_profile_meta(profile_env)
-    assert meta == {"description": "", "description_auto": False}
+    assert meta["description"] == ""
+    assert meta["description_auto"] is False
+    assert meta["worker_policy"]["primary_worker"] == "hermes"
 
 
 # ---------------------------------------------------------------------------

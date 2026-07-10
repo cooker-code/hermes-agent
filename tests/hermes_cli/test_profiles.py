@@ -704,6 +704,57 @@ class TestListProfiles:
         assert profiles[0].name == "default"
         assert profiles[0].is_default is True
 
+    def test_profile_info_includes_agent_adapter_policy_metadata(self, profile_env):
+        profile_dir = create_profile("engineer", no_alias=True)
+        profiles.write_profile_meta(
+            profile_dir,
+            agent_adapter_policy={
+                "primary_agent_adapter": "codex",
+                "preferred_external_agent_adapters": ["codex", "pi"],
+                "external_agent_adapter_usage": "visible thread tasks",
+            },
+        )
+
+        rows = {p.name: p for p in list_profiles()}
+        engineer = rows["engineer"]
+        assert engineer.agent_adapter_policy == {
+            "primary_agent_adapter": "codex",
+            "preferred_external_agent_adapters": ["codex", "pi"],
+            "external_agent_adapter_usage": "visible thread tasks",
+        }
+        assert engineer.worker_policy == {
+            "primary_worker": "codex",
+            "preferred_external_workers": ["codex", "pi"],
+            "external_worker_usage": "visible thread tasks",
+        }
+
+    def test_profile_metadata_keeps_unicode_readable_on_disk(self, profile_env):
+        profile_dir = create_profile("writer", no_alias=True)
+
+        profiles.write_profile_meta(
+            profile_dir,
+            description="内容写作 profile；负责报告和文档。",
+            agent_adapter_policy={
+                "primary_agent_adapter": "codex",
+                "external_agent_adapter_usage": "默认不调用外部 coding agent。",
+            },
+        )
+
+        raw = (profile_dir / "profile.yaml").read_text(encoding="utf-8")
+        config_raw = (profile_dir / "config.yaml").read_text(encoding="utf-8")
+        assert "内容写作 profile；负责报告和文档。" in raw
+        assert "默认不调用外部 coding agent。" in config_raw
+        assert "\\u" not in raw
+        assert "\\u" not in config_raw
+
+    def test_list_profiles_tolerates_corrupt_profile_metadata(self, profile_env):
+        profile_dir = create_profile("broken-meta", no_alias=True)
+        (profile_dir / "profile.yaml").write_text("not: valid: yaml: [unclosed")
+
+        rows = {p.name: p for p in list_profiles()}
+        broken = rows["broken-meta"]
+        assert broken.agent_adapter_policy["primary_agent_adapter"] == "hermes"
+
 
 # ===================================================================
 # TestActiveProfile
@@ -1639,6 +1690,7 @@ class TestEdgeCases:
         assert default.is_default is True
         assert default.gateway_running is False
         assert default.skill_count == 0
+        assert default.agent_adapter_policy["primary_agent_adapter"] == "hermes"
 
     def test_gateway_running_check_with_pid_file(self, profile_env):
         """Verify _check_gateway_running uses the shared gateway PID validator."""

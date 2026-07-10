@@ -1,0 +1,6 @@
+{"file": ".trellis/spec/hermes-python/backend/data-storage-and-kanban.md", "reason": "Kanban board, dispatcher, task_runs, and deployment verification contract"}
+{"file": ".trellis/spec/hermes-python/backend/profile-agent-adapter-policy.md", "reason": "Profile-level agent adapter policy naming and routing contract"}
+{"file": ".trellis/spec/hermes-python/backend/configuration-packaging.md", "reason": "Config file boundaries and runtime deployment expectations"}
+{"file": ".trellis/spec/hermes-python/backend/testing-quality.md", "reason": "Targeted pytest and runtime validation expectations"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "API/frontend/config/database routing data-flow consistency"}
+{"file": ".trellis/spec/guides/code-reuse-thinking-guide.md", "reason": "Avoid duplicate config normalizers and route logic"}

@@ -16,9 +16,11 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import json
 import os
 import shlex
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -494,6 +496,10 @@ def build_parser(parent_subparsers: argparse._SubParsersAction) -> argparse.Argu
     p_diag.add_argument(
         "--json", action="store_true",
         help="Emit JSON (structured) instead of the default human table",
+    )
+    p_diag.add_argument(
+        "--runtime-hash", action="store_true",
+        help="Show Kanban runtime file hashes and gateway process diagnostics",
     )
 
     # --- link / unlink ---
@@ -1665,10 +1671,125 @@ def _cmd_reassign(args: argparse.Namespace) -> int:
     return 0
 
 
+def _file_sha256(path: Path) -> Optional[str]:
+    try:
+        h = hashlib.sha256()
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                h.update(chunk)
+        return h.hexdigest()
+    except OSError:
+        return None
+
+
+def _gateway_process_rows() -> list[dict[str, Any]]:
+    try:
+        proc = subprocess.run(
+            ["ps", "-axo", "pid=,lstart=,command="],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=3,
+        )
+    except (OSError, subprocess.SubprocessError, TimeoutError):
+        return []
+    rows: list[dict[str, Any]] = []
+    for line in (proc.stdout or "").splitlines():
+        if "gateway run" not in line or "hermes" not in line:
+            continue
+        parts = line.strip().split(None, 6)
+        if len(parts) < 7:
+            continue
+        rows.append(
+            {
+                "pid": parts[0],
+                "started": " ".join(parts[1:6]),
+                "command": parts[6],
+            }
+        )
+    return rows
+
+
+def _runtime_hash_payload() -> dict[str, Any]:
+    imported_path = Path(getattr(kb, "__file__", "")).resolve()
+    candidates: dict[str, Optional[Path]] = {
+        "imported": imported_path if imported_path.exists() else None,
+        "cwd": (Path.cwd() / "hermes_cli" / "kanban_db.py"),
+    }
+    try:
+        from hermes_constants import get_default_hermes_root
+
+        candidates["installed"] = (
+            get_default_hermes_root() / "hermes-agent" / "hermes_cli" / "kanban_db.py"
+        )
+        gateway_pid = get_default_hermes_root() / "gateway.pid"
+        gateway_log = get_default_hermes_root() / "logs" / "gateway.log"
+    except Exception:
+        candidates["installed"] = None
+        gateway_pid = None
+        gateway_log = None
+
+    files: dict[str, Any] = {}
+    for name, path in candidates.items():
+        if path is None:
+            files[name] = {"path": None, "exists": False, "sha256": None}
+            continue
+        files[name] = {
+            "path": str(path),
+            "exists": path.exists(),
+            "sha256": _file_sha256(path) if path.exists() else None,
+            "mtime": int(path.stat().st_mtime) if path.exists() else None,
+        }
+
+    def _mtime(path: Optional[Path]) -> Optional[int]:
+        try:
+            return int(path.stat().st_mtime) if path and path.exists() else None
+        except OSError:
+            return None
+
+    return {
+        "module": "hermes_cli.kanban_db",
+        "import_path": str(imported_path),
+        "files": files,
+        "gateway_pid_file": str(gateway_pid) if gateway_pid else None,
+        "gateway_pid_file_mtime": _mtime(gateway_pid),
+        "gateway_log": str(gateway_log) if gateway_log else None,
+        "gateway_log_mtime": _mtime(gateway_log),
+        "gateway_processes": _gateway_process_rows(),
+    }
+
+
+def _cmd_runtime_hash(args: argparse.Namespace) -> int:
+    payload = _runtime_hash_payload()
+    if getattr(args, "json", False):
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+        return 0
+    print("Kanban runtime hash diagnostics")
+    print(f"module: {payload['module']}")
+    print(f"import path: {payload['import_path']}")
+    for name, info in payload["files"].items():
+        sha = info["sha256"] or "(missing)"
+        print(f"{name}: {info['path']}  sha256={sha}")
+    if payload.get("gateway_pid_file"):
+        print(f"gateway pid file: {payload['gateway_pid_file']}")
+    if payload.get("gateway_log"):
+        print(f"gateway log: {payload['gateway_log']}")
+    if payload["gateway_processes"]:
+        print("gateway processes:")
+        for proc in payload["gateway_processes"]:
+            print(f"  pid={proc['pid']} started={proc['started']} cmd={proc['command']}")
+    else:
+        print("gateway processes: none found")
+    return 0
+
+
 def _cmd_diagnostics(args: argparse.Namespace) -> int:
     """List active diagnostics on the board. Wraps the same rule engine
     the dashboard uses, so CLI output matches what the UI shows.
     """
+    if getattr(args, "runtime_hash", False):
+        return _cmd_runtime_hash(args)
+
     from hermes_cli import kanban_diagnostics as kd
     from hermes_cli.config import load_config
 

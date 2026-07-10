@@ -310,6 +310,27 @@ def test_board_override_is_isolated_per_concurrent_call(kanban_home, monkeypatch
     assert beta_titles == ["beta-task"]
 
 
+def test_diagnostics_runtime_hash_json(kanban_home, monkeypatch, capsys):
+    monkeypatch.setattr(
+        kc,
+        "_gateway_process_rows",
+        lambda: [{"pid": "123", "started": "Thu Jul 09 10:00:00 2026", "command": "hermes gateway run"}],
+    )
+    parser = argparse.ArgumentParser(prog="hermes", add_help=False)
+    sub = parser.add_subparsers(dest="command")
+    kc.build_parser(sub)
+
+    args = parser.parse_args(["kanban", "diagnostics", "--runtime-hash", "--json"])
+    rc = kc.kanban_command(args)
+    out = capsys.readouterr().out
+    data = json.loads(out)
+
+    assert rc == 0
+    assert data["module"] == "hermes_cli.kanban_db"
+    assert data["files"]["imported"]["exists"] is True
+    assert data["gateway_processes"][0]["pid"] == "123"
+
+
 # ---------------------------------------------------------------------------
 # Integration with the COMMAND_REGISTRY
 # ---------------------------------------------------------------------------

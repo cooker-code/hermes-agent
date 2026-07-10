@@ -1,0 +1,2 @@
+{"file":".trellis/spec/hermes-python/backend/codex-app-server-runtime.md","reason":"核对默认值、显式路径和失败行为"}
+{"file":".trellis/spec/hermes-python/backend/testing-quality.md","reason":"核对配置传播和 transport 回归测试"}
