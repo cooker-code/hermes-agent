@@ -10,7 +10,7 @@ Corrections, insights, and knowledge gaps captured during development.
 
 **Logged**: 2026-07-10T15:00:00+08:00
 **Priority**: high
-**Status**: pending
+**Status**: promoted
 **Area**: infra
 
 ### Summary
@@ -22,10 +22,13 @@ Corrections, insights, and knowledge gaps captured during development.
 ### Suggested Action
 回答归档状态前固定输出并核对 `pwd`、`git branch --show-current`、`git worktree list` 和当前 worktree 的 `.trellis/tasks`；如果归档只存在于另一分支，必须明确说明并同步当前分支，不能直接宣称用户看到的位置已经归档。
 
+创建 Codex App 需要感知的独立环境时，必须使用 App 的 Worktree 或 Handoff 流程；不得用手工 `/tmp` worktree 代替 task 环境绑定。
+
 ### Metadata
 - Source: user_feedback
 - Related Files: .trellis/tasks
 - Tags: trellis, worktree, branch, archive, verification
+- Promoted: ~/.codex/AGENTS.md
 
 ---
 
