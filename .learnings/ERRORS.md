@@ -755,7 +755,7 @@ Unknown JSON field: "hasIssues"
 **Area**: infra
 
 ### Summary
-环境注入的低权限 `GITHUB_TOKEN` 覆盖了钥匙串登录，导致个人 Fork 的 `merge-upstream` API 返回 403。
+环境注入的低权限 `GITHUB_TOKEN` 覆盖了钥匙串登录，导致个人 Fork 的 API 或 Git push 返回 403。
 
 ### Error
 ```text
@@ -768,15 +768,19 @@ HTTP 403: Resource not accessible by personal access token
 - 取消 `GITHUB_TOKEN` 后，`gh` 使用同账号 `cooker-code` 的 keyring token，scope 包含 `repo` 和 `workflow`。
 
 ### Suggested Fix
-需要个人仓库写权限的 `gh` 命令使用 `env -u GITHUB_TOKEN gh ...`；执行前用 `gh api user` 验证仍为 `cooker-code`。不要打印完整 token。
+需要个人仓库写权限的 `gh` 或 `git` 命令使用 `env -u GITHUB_TOKEN gh ...` / `env -u GITHUB_TOKEN git ...`；执行前用 `gh api user` 验证仍为 `cooker-code`。不要打印完整 token。
 
 ### Metadata
 - Reproducible: yes
 - Related Files: none
+- Pattern-Key: github.env_token_override
+- Recurrence-Count: 2
+- First-Seen: 2026-07-10
+- Last-Seen: 2026-07-10
 
 ### Resolution
 - **Resolved**: 2026-07-10T11:12:16+08:00
-- **Notes**: 已验证 keyring 身份和权限，准备以同一无 force 操作重试。
+- **Notes**: 已验证 keyring 身份和权限；本轮移除环境 token 后成功推送 `dev` 并删除远端 `develop`。
 
 ---
 ## [ERR-20260710-012] github_plugin_issue_write_forbidden
