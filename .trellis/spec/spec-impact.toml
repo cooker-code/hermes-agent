@@ -1,0 +1,47 @@
+version = 1
+
+[[area]]
+name = "agent-core"
+paths = ["run_agent.py", "model_tools.py", "toolsets.py", "hermes_state.py", "agent/**", "tools/**"]
+specs = [".trellis/spec/features/agent-core/**"]
+
+[[area]]
+name = "kanban"
+paths = ["hermes_cli/kanban*.py", "gateway/kanban_watchers.py", "tools/kanban_tools.py", "plugins/kanban/**"]
+specs = [".trellis/spec/features/kanban/**"]
+
+[[area]]
+name = "gateway"
+paths = ["gateway/**"]
+specs = [".trellis/spec/features/gateway/**"]
+
+[[area]]
+name = "desktop"
+paths = ["apps/desktop/**"]
+specs = [".trellis/spec/features/desktop/**"]
+
+[[area]]
+name = "bootstrap-installer"
+paths = ["apps/bootstrap-installer/**"]
+specs = [".trellis/spec/features/bootstrap-installer/**"]
+
+[[area]]
+name = "tui"
+paths = ["ui-tui/**", "tui_gateway/**"]
+specs = [".trellis/spec/features/tui/**"]
+
+[[area]]
+name = "web-dashboard"
+paths = ["web/**", "hermes_cli/web_server.py", "hermes_cli/pty_bridge.py"]
+specs = [".trellis/spec/features/web-dashboard/**"]
+
+[[area]]
+name = "website"
+paths = ["website/**"]
+specs = [".trellis/spec/features/website/**"]
+
+[[area]]
+name = "shared-transports"
+paths = ["apps/shared/**", "tui_gateway/transport.py", "tui_gateway/ws.py", "hermes_cli/pty_bridge.py"]
+specs = [".trellis/spec/engineering/shared-transports.md"]
+

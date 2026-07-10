@@ -1,0 +1,27 @@
+name: Spec Contract
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  spec-contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+
+      - name: Check Spec structure and synchronization
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ -n "$BASE_SHA" ] && [ -n "$HEAD_SHA" ]; then
+            python3 scripts/ci/check_spec_sync.py --base "$BASE_SHA" --head "$HEAD_SHA"
+          else
+            python3 scripts/ci/check_spec_sync.py
+          fi
+

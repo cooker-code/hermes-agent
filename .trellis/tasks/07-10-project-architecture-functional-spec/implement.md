@@ -20,12 +20,12 @@
 
 ## Ordered Work
 
-- [ ] 并行研究各模块的入口、owner、前后端边界、状态、协议、错误和测试。
-- [ ] 先落根 `index.md` 与 `features/index.md`，固定统一阅读模板。
-- [ ] 分模块写功能 Spec，每个模块至少包含结构图和关键时序图。
-- [ ] 写全局 architecture/engineering 文档，连接 Shared transport 与九个模块。
-- [ ] 执行源码路径、链接、占位、Mermaid、Git 跟踪和代表测试验证。
-- [ ] 每个子任务单独提交并 archive；父任务最后做跨模块一致性复核。
+- [x] 并行研究各模块的入口、owner、前后端边界、状态、协议、错误和测试。
+- [x] 先落根 `index.md` 与 `features/index.md`，固定统一阅读模板。
+- [x] 分模块写功能 Spec，每个模块至少包含结构图和关键时序图。
+- [x] 写全局 architecture/engineering 文档，连接 Shared transport、八个功能模块与全局入口。
+- [x] 执行源码路径、链接、占位、Mermaid、Git 跟踪和代表测试验证。
+- [x] 每个子任务单独提交并 archive；父任务最后做跨模块一致性复核。
 
 ## Validation
 

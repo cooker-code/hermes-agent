@@ -15,8 +15,8 @@
 
 ## Acceptance Criteria
 
-- [ ] 两级导航能到达九个功能模块，不要求读者先理解 package/layer。
-- [ ] 全局架构、运行面、前端/后端/原生技术栈和跨进程协议有真实图表。
-- [ ] Shared transport 不再作为孤立模板，而是说明 Desktop/Web/TUI 消费关系。
-- [ ] Spec 更新触发、`spec-impact: none` 边界、链接/图表检查可执行。
-- [ ] package context 与人类导航并存且不互相复制。
+- [x] 两级导航能到达八个功能模块和全局架构/工程入口，不要求读者先理解 package/layer。
+- [x] 全局架构、运行面、前端/后端/原生技术栈和跨进程协议有真实图表。
+- [x] Shared transport 不再作为孤立模板，而是说明 Desktop/Web/TUI 消费关系。
+- [x] Spec 更新触发、`spec-impact: none` 边界、链接/图表检查可执行。
+- [x] package context 与人类导航并存且不互相复制。
