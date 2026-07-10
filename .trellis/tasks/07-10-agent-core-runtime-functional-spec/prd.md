@@ -18,10 +18,10 @@
 
 ## Acceptance Criteria
 
-- [ ] 入口、Agent loop、provider/transport、tool call、compression 和 error/fallback 可顺序阅读。
-- [ ] Session/context/memory、Goal/delegation/Cron 的 owner、存储和生命周期清楚。
-- [ ] tool/toolset、skill、plugin、MCP 的边界和 Footprint Ladder 一致。
-- [ ] Mermaid 可解析，代表测试与修改触发点完整。
+- [x] 入口、Agent loop、provider/transport、tool call、compression 和 error/fallback 可顺序阅读。
+- [x] Session/context/memory、Goal/delegation/Cron 的 owner、存储和生命周期清楚。
+- [x] tool/toolset、skill、plugin、MCP 的边界和 Footprint Ladder 一致。
+- [x] Mermaid 可解析，代表测试与修改触发点完整。
 
 ## Out of Scope
 
